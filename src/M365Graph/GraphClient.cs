@@ -138,6 +138,32 @@ public sealed class GraphClient
             return problem;
         if (missing.Count == 0)
             missing = wanted;
+        return await MissingAsync(missing, problem.Code, context, cancel).ConfigureAwait(false);
+    }
+
+    /// <summary><see cref="ExplainAsync"/> for synchronous callers.</summary>
+    public PermissionProblem? Explain(Exception error, IEnumerable<string> scopes, PermissionContext context, string? what = null) =>
+        ExplainAsync(error, scopes, context, what).GetAwaiter().GetResult();
+
+    /// <summary>Without a failure to go on (a sign-in's summary): null when the sign-in holds every one of these
+    /// scopes, else the problem for the ones it doesn't (not consented or needs an admin, as
+    /// <see cref="ExplainAsync"/>). A sign-in whose scopes can't be read at all is an expired one.</summary>
+    public async Task<PermissionProblem?> ExplainMissingAsync(IEnumerable<string> scopes, PermissionContext context, CancellationToken cancel = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var held = await HeldScopesAsync(cancel).ConfigureAwait(false);
+        if (held is null)
+            return PermissionProblems.Classify(new SignInNeededException("not signed in"), [], context);
+        var missing = scopes.Where(s => !held.Contains(s)).ToList();
+        return missing.Count == 0 ? null : await MissingAsync(missing, null, context, cancel).ConfigureAwait(false);
+    }
+
+    /// <summary><see cref="ExplainMissingAsync"/> for synchronous callers.</summary>
+    public PermissionProblem? ExplainMissing(IEnumerable<string> scopes, PermissionContext context) =>
+        ExplainMissingAsync(scopes, context).GetAwaiter().GetResult();
+
+    private async Task<PermissionProblem> MissingAsync(List<string> missing, string? code, PermissionContext context, CancellationToken cancel)
+    {
         var rules = await RulesAsync(cancel).ConfigureAwait(false);
         bool? needsAdmin = false;
         string? why = null;
@@ -155,15 +181,11 @@ public sealed class GraphClient
         }
         return needsAdmin switch
         {
-            true => PermissionProblems.NeedsAdmin(missing, problem.Code, context, rules, why),
-            false => PermissionProblems.NotConsented(missing, problem.Code, context, mayNeedAdmin: false),
-            null => PermissionProblems.NotConsented(missing, problem.Code, context, mayNeedAdmin: true),
+            true => PermissionProblems.NeedsAdmin(missing, code, context, rules, why),
+            false => PermissionProblems.NotConsented(missing, code, context, mayNeedAdmin: false),
+            null => PermissionProblems.NotConsented(missing, code, context, mayNeedAdmin: true),
         };
     }
-
-    /// <summary><see cref="ExplainAsync"/> for synchronous callers.</summary>
-    public PermissionProblem? Explain(Exception error, IEnumerable<string> scopes, PermissionContext context, string? what = null) =>
-        ExplainAsync(error, scopes, context, what).GetAwaiter().GetResult();
 
     /// <summary>The consent rules: the options' own; none for a test client; else the file beside the token cache
     /// while it's under a week old; else read from Graph (once per process) and kept there.</summary>

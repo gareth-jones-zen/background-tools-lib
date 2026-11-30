@@ -265,3 +265,37 @@ public class PermissionsTests : Temp
         Assert.Null(kept.UserConsentPolicies);
     }
 }
+
+public class ExplainMissingTests
+{
+    [Fact]
+    public async Task Missing_scopes_are_explained_and_held_ones_are_null()
+    {
+        var msal = new FakeMsal();
+        msal.Silent.Enqueue(() => new AccessToken(PermissionsTests.Jwt("User.Read Presence.Read.All"), Fake.Now.AddHours(1)));
+        var rules = new ConsentRules
+        {
+            Types = new Dictionary<string, string> { ["Place.Read.All"] = "Admin", ["Presence.Read.All"] = "User" },
+            UserConsentPolicies = ["ManagePermissionGrantsForSelf.microsoft-user-default-legacy"],
+        };
+        var graph = new GraphClient(new GraphClientOptions { ConsentRules = rules, Log = _ => { } }, new HttpClient(new FakeHandler()),
+            Fake.SignIn(msal), (_, _) => Task.CompletedTask, () => Fake.Now);
+        var context = new PermissionContext("calendar-report");
+
+        Assert.Null(await graph.ExplainMissingAsync(["Presence.Read.All"], context));
+        var problem = await graph.ExplainMissingAsync(["Presence.Read.All", "Place.Read.All"], context);
+        Assert.Equal(PermissionProblemKind.NeedsAdmin, problem!.Kind);
+        Assert.Equal(["Place.Read.All"], problem.Permissions);
+        Assert.Null(problem.Code);
+        Assert.StartsWith("Place.Read.All needs an admin's approval: ask IT", problem.Message);
+    }
+
+    [Fact]
+    public async Task No_readable_sign_in_is_an_expired_one()
+    {
+        var graph = new GraphClient(new GraphClientOptions { Log = _ => { } }, new FakeHandler(), token: (_, _) => Task.FromResult("not-a-jwt"));
+        var problem = await graph.ExplainMissingAsync(["Mail.Read"], new PermissionContext("t"));
+        Assert.Equal(PermissionProblemKind.SignInExpired, problem!.Kind);
+        Assert.Equal("not signed in: run `t sign-in` at a console", problem.Message);
+    }
+}
