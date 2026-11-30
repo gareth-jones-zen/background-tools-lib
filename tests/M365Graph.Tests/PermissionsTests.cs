@@ -299,3 +299,15 @@ public class ExplainMissingTests
         Assert.Equal("not signed in: run `t sign-in` at a console", problem.Message);
     }
 }
+
+public class ClassifyMessageTests
+{
+    [Fact]
+    public void An_aadsts_code_in_the_message_is_read_when_nothing_else_says()
+    {
+        var problem = PermissionProblems.Classify(new SignInNeededException("Sign-in failed: AADSTS90094: admin approval required"),
+            ["Presence.Read.All"], new PermissionContext("calendar-report"));
+        Assert.Equal(PermissionProblemKind.NeedsAdmin, problem!.Kind);
+        Assert.Equal("AADSTS90094", problem.Code);
+    }
+}

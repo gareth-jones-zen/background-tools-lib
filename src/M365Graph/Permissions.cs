@@ -99,6 +99,7 @@ public static partial class PermissionProblems
         {
             SignInNeededException { Problem: { } problem } => Retarget(problem, wanted.Count > 0 ? wanted : problem.Permissions, context),
             SignInNeededException { InnerException: Microsoft.Identity.Client.MsalException msal } => FromMsal(msal.ErrorCode, null, msal.Message, wanted, context),
+            SignInNeededException named when Aadsts().IsMatch(named.Message) => FromMsal(null, null, named.Message, wanted, context),
             SignInNeededException => SignInGone("not signed in", null, context),
             Microsoft.Identity.Client.MsalUiRequiredException ui => FromMsal(ui.ErrorCode, ui.Classification.ToString(), ui.Message, wanted, context),
             Microsoft.Identity.Client.MsalServiceException service => FromMsal(service.ErrorCode, null, service.Message, wanted, context),
