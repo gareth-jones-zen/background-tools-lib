@@ -94,6 +94,126 @@ public sealed class GraphClient
         return signIn!.TokenAsync(Options, scopes, interactive, Log, cancel);
     }
 
+    /// <summary>Every permission the sign-in holds for Graph, in one token (a silent request, never a browser).</summary>
+    public const string DefaultScope = "https://graph.microsoft.com/.default";
+
+    /// <summary>Microsoft Graph's own app id: its service principal lists its permissions and their types.</summary>
+    public const string GraphResourceAppId = "00000003-0000-0000-c000-000000000000";
+
+    private static readonly Dictionary<string, Task<ConsentRules>> RulesRead = [];
+    private static readonly Lock RulesLock = new();
+
+    /// <summary>The permissions the sign-in holds now: a silent <see cref="DefaultScope"/> token's scp claim (names
+    /// only; the token is never shown or kept). Null when there's no silent token, or it can't be read.</summary>
+    public async Task<IReadOnlySet<string>?> HeldScopesAsync(CancellationToken cancel = default)
+    {
+        try
+        {
+            return PermissionProblems.TokenScopes(await TokenAsync([DefaultScope], interactive: false, cancel).ConfigureAwait(false));
+        }
+        catch (Exception error) when (error is SignInNeededException or HttpRequestException or TaskCanceledException
+                                      or InvalidOperationException && !cancel.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A failed silent token request or a refused call, explained: which permissions are missing (scopes
+    /// the sign-in doesn't hold, from its <see cref="DefaultScope"/> token), whether only an admin can grant them
+    /// (<see cref="ConsentRules"/>, read from Graph at most once a week and kept beside the token cache), Microsoft's
+    /// or Graph's error code, and the fix. Null when the failure isn't a sign-in or permission problem.
+    /// <para>For a tool's quiet fallback and its log line. A 401 or 403 with every scope held stays "refused by
+    /// Graph". Never opens a browser, and a test client (one given a token function) reads no rules unless its
+    /// options carry some.</para></summary>
+    public async Task<PermissionProblem?> ExplainAsync(Exception error, IEnumerable<string> scopes, PermissionContext context,
+        string? what = null, CancellationToken cancel = default)
+    {
+        var wanted = scopes.ToList();
+        var problem = PermissionProblems.Classify(error, wanted, context, what);
+        if (problem is null || problem.Kind is not (PermissionProblemKind.NotConsented or PermissionProblemKind.RefusedByGraph))
+            return problem;
+        var held = await HeldScopesAsync(cancel).ConfigureAwait(false);
+        var missing = held is null ? wanted : wanted.Where(s => !held.Contains(s)).ToList();
+        if (problem.Kind == PermissionProblemKind.RefusedByGraph && (held is null || missing.Count == 0))
+            return problem;
+        if (missing.Count == 0)
+            missing = wanted;
+        var rules = await RulesAsync(cancel).ConfigureAwait(false);
+        bool? needsAdmin = false;
+        string? why = null;
+        foreach (var permission in missing)
+        {
+            var answer = rules.NeedsAdmin(permission, out var because);
+            if (answer == true)
+            {
+                needsAdmin = true;
+                why = because;
+                break;
+            }
+            if (answer is null)
+                needsAdmin = null;
+        }
+        return needsAdmin switch
+        {
+            true => PermissionProblems.NeedsAdmin(missing, problem.Code, context, rules, why),
+            false => PermissionProblems.NotConsented(missing, problem.Code, context, mayNeedAdmin: false),
+            null => PermissionProblems.NotConsented(missing, problem.Code, context, mayNeedAdmin: true),
+        };
+    }
+
+    /// <summary><see cref="ExplainAsync"/> for synchronous callers.</summary>
+    public PermissionProblem? Explain(Exception error, IEnumerable<string> scopes, PermissionContext context, string? what = null) =>
+        ExplainAsync(error, scopes, context, what).GetAwaiter().GetResult();
+
+    /// <summary>The consent rules: the options' own; none for a test client; else the file beside the token cache
+    /// while it's under a week old; else read from Graph (once per process) and kept there.</summary>
+    private Task<ConsentRules> RulesAsync(CancellationToken cancel)
+    {
+        if (Options.ConsentRules is { } given)
+            return Task.FromResult(given);
+        if (token is not null)
+            return Task.FromResult(ConsentRules.Unknown);
+        var path = Options.ConsentRulesPath
+                   ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(Options.CachePath)) ?? ".", "graph-consent-rules.json");
+        var key = path.Length == 0 ? "" : Path.GetFullPath(path).ToLowerInvariant();
+        lock (RulesLock)
+        {
+            if (!RulesRead.TryGetValue(key, out var task) || task.IsFaulted || task.IsCanceled)
+                RulesRead[key] = task = LoadRulesAsync(path, cancel);
+            return task;
+        }
+    }
+
+    private async Task<ConsentRules> LoadRulesAsync(string path, CancellationToken cancel)
+    {
+        if (path.Length > 0)
+        {
+            try
+            {
+                if (File.Exists(path) && ConsentRules.FromJson(await File.ReadAllTextAsync(path, cancel).ConfigureAwait(false)) is { } kept
+                    && kept.ReadAt is { } at && at > clock().AddDays(-7))
+                    return kept;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        var rules = await ConsentRules.ReadAsync(this, cancel).ConfigureAwait(false);
+        if (path.Length > 0 && (rules.Types is not null || rules.UserConsentPolicies is not null))
+        {
+            try
+            {
+                var temp = path + ".tmp";
+                await File.WriteAllTextAsync(temp, rules.ToJson(), cancel).ConfigureAwait(false);
+                File.Move(temp, path, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        return rules;
+    }
+
     /// <summary>One Graph request, as JSON (an empty object for an empty reply). url may be relative ("/me") or a
     /// full URL (such as an @odata.nextLink).
     /// <para>Retried as policy says, by default <see cref="GraphRetryPolicy.For"/> the method: a GET, PUT or DELETE

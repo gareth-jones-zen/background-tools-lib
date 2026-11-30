@@ -26,4 +26,13 @@ public sealed record GraphClientOptions
 
     /// <summary>Receives slow-call and retry notices. Default: standard error.</summary>
     public Action<string>? Log { get; init; }
+
+    /// <summary>The consent rules <see cref="GraphClient.ExplainAsync"/> uses, when the caller has them (a test, or a
+    /// program that has just read them): nothing is read from Graph or a file.</summary>
+    public ConsentRules? ConsentRules { get; init; }
+
+    /// <summary>Where <see cref="GraphClient.ExplainAsync"/> keeps the consent rules it reads from Graph, for a week, so
+    /// a scheduled run doesn't read them every time. Default graph-consent-rules.json beside the token cache; "" keeps
+    /// none.</summary>
+    public string? ConsentRulesPath { get; init; }
 }

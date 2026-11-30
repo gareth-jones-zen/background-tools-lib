@@ -164,6 +164,30 @@ if (!reply.IsSuccess) ...   // reply.Status, reply.Body
 - **Connect failures say so by type.** The IPv4-first connect throws `HttpRequestException` with `HttpRequestError.NameResolutionError` or `ConnectionError` (SocketsHttpHandler wraps it in its own `ConnectionError`), and **`Net.NeverSent(error)`** reads the chain: true when the request certainly never reached the server, so it's safe to resend a write. No message matching.
 - `Net.CreateHandler(decompress: false)` gives the IPv4-first handler without compression.
 
+#### What's missing, exactly (30 Nov 2026)
+
+A tool that falls back when a permission isn't there should say which kind of problem it is, because each has a different fix:
+
+```csharp
+catch (Exception error) when (graph.Explain(error, ["Presence.Read.All"],
+    new PermissionContext("calendar-report") { Feature = "free: Teams status", ConsentCommand = "calendar-report sign-in --presence" }) is { } why)
+{
+    log($"Teams status not shown: {why.Message}");
+}
+```
+
+| Kind | From | The fix it gives |
+|---|---|---|
+| `NotConsented` | AADSTS65001 (`ConsentRequired`), where users may consent | run `<tool> sign-in` (or the feature's own consent command) at a console |
+| `NeedsAdmin` | AADSTS90094, or a permission that's admin-only (`type = Admin`) or one users here can't consent to | ask IT to approve it for Microsoft Graph Command Line Tools, with its app id; `ItRequest` is the request word for word (the permission, the app's name and id, the tool and feature, why) |
+| `SignInExpired` | any other refusal of the silent request (`invalid_grant`, `interaction_required`), or no sign-in at all | run `<tool> sign-in` at a console |
+| `RefusedByGraph` | a 401 or 403 on the call while the token holds the permission | Graph's error code and message; usually a setting on the other side (a calendar's sharing, a room's settings, a policy or licence) |
+
+- **`SignInNeededException.Problem`** keeps what Microsoft said about a refused silent request (MSAL's error code, classification and AADSTS code), and its message names it: "Presence.Read.All isn't consented for this sign-in (AADSTS65001)", "The sign-in has expired (AADSTS700082)". No sign-in in the cache is still "No cached sign-in for ...".
+- **`PermissionProblems.Classify(error, scopes, context)`** is the pure classification; **`graph.ExplainAsync`** (or `Explain`) adds two things: **which of the scopes are missing**, from the scopes the sign-in holds (`HeldScopesAsync`: a silent `.default` token's `scp` claim, names only, never the token), and **whether only an admin can grant them**, from `ConsentRules`. A 401 or 403 while the token lacks the permission becomes a consent problem; with it held, it stays `RefusedByGraph`.
+- **`ConsentRules`** are read with the sign-in's `.default` token: Microsoft Graph's service principal (each permission's `type`), its `delegatedPermissionClassifications` (the low-risk ones) and `/policies/authorizationPolicy` (what users may consent to). Reading them needs Application.Read.All and Policy.Read.All in the token; any part that can't be read is left unknown, and the answer becomes "not consented (it may need an admin)", with both fixes. They're kept for a week in `graph-consent-rules.json` beside the token cache (`ConsentRulesPath`; "" keeps none), so a scheduled run reads them at most weekly. `GraphClientOptions.ConsentRules` supplies them instead (tests); a client given a token function reads none.
+- **`GraphRequestException.Code` and `GraphMessage`** are Graph's error code and message from the body; `Method` and `Url` the request.
+
 #### Sharing the token cache with the Python tools
 
 During the move from Python, .NET and Python tools sign in through **the same cache file**, at the same time. That works because:

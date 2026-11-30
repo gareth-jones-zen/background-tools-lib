@@ -8,12 +8,22 @@ public sealed record AccessToken(string Token, DateTimeOffset ExpiresOn);
 /// <summary>The three things sign-in needs from MSAL, so the rules around them can be tested without it.</summary>
 internal interface IMsalApp
 {
-    /// <summary>From the cache, refreshing if needed. Null when there's no account, or the scopes need a new sign-in
-    /// or consent. Throws on a network failure, which the caller retries.</summary>
+    /// <summary>From the cache, refreshing if needed. Null when there's no account; <see cref="SilentRefusedException"/>
+    /// when Microsoft refused (a scope never consented to, an expired sign-in). Throws on a network failure, which the
+    /// caller retries.</summary>
     Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel);
 
     /// <summary>A browser sign-in.</summary>
     Task<AccessToken> InteractiveAsync(IReadOnlyList<string> scopes, string? loginHint, CancellationToken cancel);
+}
+
+/// <summary>A silent token request Microsoft refused: MSAL's error code, its classification ("ConsentRequired",
+/// "BasicAction") and its message, which carries the AADSTS code.</summary>
+internal sealed class SilentRefusedException(string errorCode, string classification, string message, Exception? inner = null)
+    : Exception(message, inner)
+{
+    public string ErrorCode { get; } = errorCode;
+    public string Classification { get; } = classification;
 }
 
 /// <summary>MSAL.NET's public client, bound to the shared cache file in MSAL's unified ("V3") format: the same JSON
@@ -50,9 +60,11 @@ internal sealed class MsalApp : IMsalApp
             var result = await app.AcquireTokenSilent(scopes, account).ExecuteAsync(cancel).ConfigureAwait(false);
             return new AccessToken(result.AccessToken, result.ExpiresOn);
         }
-        catch (MsalUiRequiredException)
+        catch (MsalUiRequiredException error)
         {
-            return null;   // as Python's error dict: a scope never consented to, or an expired sign-in
+            // As Python's error dict: a scope never consented to, or an expired sign-in. What Microsoft said is kept,
+            // so the message can say which (PermissionProblems).
+            throw new SilentRefusedException(error.ErrorCode, error.Classification.ToString(), error.Message, error);
         }
     }
 

@@ -51,12 +51,21 @@ internal sealed class SignIn
                 return held.Token;
             var mayAsk = interactive ?? options.Interactive ?? !unattended();
 
-            var token = await SilentlyAsync(wanted, log, cancel).ConfigureAwait(false);
+            AccessToken? token;
+            SilentRefusedException? refused = null;
+            try
+            {
+                token = await SilentlyAsync(wanted, log, cancel).ConfigureAwait(false);
+            }
+            catch (SilentRefusedException error)
+            {
+                token = null;
+                refused = error;
+            }
             if (token is null)
             {
                 if (!mayAsk)
-                    throw new SignInNeededException(
-                        $"No cached sign-in for {string.Join(", ", wanted)}, or it has expired. {options.SignInHint}");
+                    throw Needed(options, wanted, refused);
                 log("Opening a browser to sign in to Microsoft...");
                 try
                 {
@@ -74,6 +83,21 @@ internal sealed class SignIn
         {
             gate.Release();
         }
+    }
+
+    /// <summary>The exception for a silent request that can't become a browser sign-in: what Microsoft said,
+    /// classified (<see cref="PermissionProblem"/>), with the tool's sign-in hint.</summary>
+    internal static SignInNeededException Needed(GraphClientOptions options, IReadOnlyList<string> wanted, SilentRefusedException? refused)
+    {
+        var names = string.Join(", ", wanted);
+        if (refused is null)
+            return new SignInNeededException($"No cached sign-in for {names}, or it has expired. {options.SignInHint}");
+        var problem = PermissionProblems.FromMsal(refused.ErrorCode, refused.Classification, refused.Message, wanted,
+            new PermissionContext("this tool") { AppId = options.ClientId });
+        var what = problem.Kind == PermissionProblemKind.SignInExpired
+            ? $"The sign-in has expired ({problem.Code})."
+            : $"{names} {(wanted.Count == 1 ? "isn't" : "aren't")} consented for this sign-in ({problem.Code}).";
+        return new SignInNeededException($"{what} {options.SignInHint}", problem, refused);
     }
 
     /// <summary>Silent acquisition, retried on a dropped connection. MSAL refreshes over HTTP, and the odd connection
