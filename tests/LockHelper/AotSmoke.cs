@@ -1,7 +1,9 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using ActivityJournal;
+using Decks;
 using M365Graph;
 using PyCompat;
 using RepoCommit;
@@ -10,7 +12,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal and RepoCommit (git on the PATH). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) and Decks (a deck built in memory, its picture pulled out). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -96,6 +98,12 @@ internal static class AotSmoke
             Directory.Delete(repo, true);
         }
 
+        // Decks: a one-slide deck built in memory (XML parts and a PNG), read with its picture pulled out and written.
+        var deck = Deck.Read(SmokeDeck(), new DeckOptions { Pictures = true });
+        Check(deck.Pictures.SingleOrDefault()?.Name == "slide-01-1.png"
+              && DeckMarkdown.Write(deck, new DeckMarkdownOptions { PicturesFolder = "d-assets" })
+                 == "## Slide 1: Smoke\n\nHello\n\n![Slide 1, picture 1](d-assets/slide-01-1.png)\n", "Decks");
+
         if (problems.Count == 0)
         {
             Console.WriteLine("ok");
@@ -103,6 +111,32 @@ internal static class AotSmoke
         }
         Console.WriteLine("failed: " + string.Join(", ", problems));
         return 1;
+    }
+
+    private static byte[] SmokeDeck()
+    {
+        const string ns = "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+        const string rels = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
+        const string type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+        using var memory = new MemoryStream();
+        using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            void Add(string path, byte[] bytes)
+            {
+                using var s = zip.CreateEntry(path).Open();
+                s.Write(bytes);
+            }
+            Add("ppt/presentation.xml", Encoding.UTF8.GetBytes($"<p:presentation {ns}><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/></p:sldIdLst></p:presentation>"));
+            Add("ppt/_rels/presentation.xml.rels", Encoding.UTF8.GetBytes($"{rels}<Relationship Id=\"rId1\" Type=\"{type}slide\" Target=\"slides/slide1.xml\"/></Relationships>"));
+            Add("ppt/slides/slide1.xml", Encoding.UTF8.GetBytes($"<p:sld {ns}><p:cSld><p:spTree>"
+                + "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"T\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:p><a:r><a:t>Smoke</a:t></a:r></a:p></p:txBody></p:sp>"
+                + "<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"B\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"0\" y=\"100\"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>Hello</a:t></a:r></a:p></p:txBody></p:sp>"
+                + "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"/></p:blipFill><p:spPr><a:xfrm><a:off x=\"0\" y=\"200\"/></a:xfrm></p:spPr></p:pic>"
+                + "</p:spTree></p:cSld></p:sld>"));
+            Add("ppt/slides/_rels/slide1.xml.rels", Encoding.UTF8.GetBytes($"{rels}<Relationship Id=\"rId2\" Type=\"{type}image\" Target=\"../media/image1.png\"/></Relationships>"));
+            Add("ppt/media/image1.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, 0]);
+        }
+        return memory.ToArray();
     }
 
     private sealed class Fake : HttpMessageHandler

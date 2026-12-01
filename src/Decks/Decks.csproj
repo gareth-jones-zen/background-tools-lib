@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- PowerPoint decks read from their Open XML (no Office, no Open XML SDK) and written as markdown slide by slide,
+       optionally with the pictures placed on slides pulled out. Shared by sharepoint-files and doc-filer. Not
+       Windows-specific. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Decks.Tests" />
+  </ItemGroup>
+</Project>

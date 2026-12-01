@@ -19,8 +19,9 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 | `src/RepoCommit` | Committing exactly the files a tool wrote into a git repository, and nothing else, then pushing: git run as a child process, every pathspec literal, renames, another git's `index.lock` waited for, a push failure reported rather than thrown. Also a tool's `[git]` settings | Any (`net11.0`) |
 | `src/CalendarDays` | What a calendar says about a day: leave (your own entries by subject or category, with a minimum of hours; half days and which half), bank holidays, the shared `[leave]` settings, your reports' leave titles, a day away working (a conference by name, or an event shown as working elsewhere), a weekend. The day rules the calendar tools share, so they agree on what counts. Pure: the tool reads the events | Any (`net11.0`) |
 | `src/MeetingRooms` | Meeting rooms: a `[[rooms]]` list in settings, the order rooms are tried in (preferences, floors, the smallest that seats everyone), whether a room is free, whether a room's own schedule shows a given meeting, and rooms' schedules read through free/busy (Graph's getSchedule) | Any (`net11.0`) |
+| `src/Decks` | PowerPoint decks read from their Open XML (no Office, no Open XML SDK) and written as markdown slide by slide: text in reading order, tables, chart data, SmartArt text, notes; optionally the pictures placed on slides pulled out (PNG, JPEG, GIF) and linked where they sit | Any (`net11.0`) |
 
-Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `PyCompat`, `RepoCommit`, `CalendarDays` and `MeetingRooms` can later build for other platforms, and any of them could become a NuGet package.
+Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms` and `Decks` can later build for other platforms, and any of them could become a NuGet package.
 
 All the libraries are AOT- and trim-checked (`IsAotCompatible`), build with warnings as errors, and publish under Native AOT with no warnings.
 
@@ -557,6 +558,48 @@ RoomSchedule.Showing(schedules[address]!, start, end, organiserName, organiserAd
 - **`RoomSchedule.Showing`** says whether a room's own schedule shows a meeting: an item at its times (to within a minute) not shown as free, whose subject names the organiser (many rooms show the organiser's name as the subject), or is the meeting's subject, or is blank (`Hidden`: the room hides subjects, so only the times matched). A room merely listed on someone's copy of a meeting may have declined; its schedule is what counts.
 - **`GraphRoomSchedules.Read`** posts `getSchedule` for up to 20 rooms at a time and 60 days at a time, as a read (`GraphRetryPolicy.Read`), with the times in the given zone; a room whose schedule comes back with an error is null, so it's never taken to be free.
 
+### Decks
+
+A PowerPoint deck as markdown, slide by slide, read straight from its Open XML (the zip and the slide XML; no Office,
+no Open XML SDK), so it runs under Native AOT. sharepoint-files (the monthly decks) and doc-filer (`converter = "Pptx"`)
+share it.
+
+```csharp
+var deck = Deck.Read("update.pptx");                          // or bytes, or a stream; DeckException if it isn't a deck
+var body = DeckMarkdown.Write(deck, [line => Regex.IsMatch(line, "(?i)^classified as \\w+$")]);
+
+var shown = Deck.Read("talk.pptx", new DeckOptions { Pictures = true });   // MinPictureSide 150, MaxPictureBytes 20 MB
+foreach (var picture in shown.Pictures)
+    File.WriteAllBytes(Path.Combine("talk-assets", picture.Name), picture.Data);
+var md = DeckMarkdown.Write(shown, new DeckMarkdownOptions { PicturesFolder = "talk-assets", PdfPages = false });
+shown.SlidesWithUnshownVisuals   // [3, 7]: slides a reader should open the deck for
+shown.LeftOut                    // the pictures the size cap left out, largest first
+```
+
+- **`## Slide N: <title>`** for each slide in the deck's order, `(hidden)` after a hidden one's. Text frames in reading
+  order (top to bottom, then left to right), placeholders where their layout puts them, groups placed in slide space;
+  several paragraphs become bullets, nested by level. Tables as markdown tables (merged cells blank, `|` escaped),
+  charts as their type and title and a table of the cached series, SmartArt as bullets, speaker notes quoted under
+  `Notes:`. Only slides are read, never layouts or masters ("Click to edit Master title style" never appears).
+- **A slide with no readable text says so**: with `PdfPages` (the default) it names its page in the deck's PDF, for a
+  tool that keeps one; without, it says to see the original deck. A `Drop` pattern leaves out the paragraphs, titles
+  and notes it matches (a classification label on every slide).
+- **Pictures are off by default**: the media is never read, and a picture is `[image: <alt text>]`, as it always was.
+- **With `Pictures`**, each picture placed on a slide (`p:pic`, its `r:embed` resolved through the slide's
+  relationships to `ppt/media/...`) is pulled out when it's **PNG, JPEG or GIF** (from its first bytes, not its name)
+  and at least `MinPictureSide` pixels on one side (the size from the image's own header; no System.Drawing). It's
+  named by the first slide it's on and its place there in reading order (`slide-07-1.png`), **written once however
+  often it's used** (by SHA-256), and linked where it sits: `![Slide 7, picture 1: <alt text>](talk-assets/slide-07-1.png)`.
+  A slide with a picture pulled out reads as its pictures. **Not taken:** EMF, WMF, TIFF, SVG and the rest
+  (`[picture (EMF, not extracted)]`), anything on a layout or master, icons smaller than `MinPictureSide` on both sides
+  (left as `[image]`), and a picture that's linked rather than embedded.
+- **The size cap:** past `MaxPictureBytes` for the deck's pictures, the largest are left out (`[picture (6.2 MB) left
+  out by the deck's size cap for pictures]`) until the rest fit, and listed in `LeftOut`. One bigger than the whole cap
+  is never read into memory.
+- **`SlidesWithUnshownVisuals`** is the frontmatter's list of slides the markdown can't fully show: a picture not
+  pulled out (every picture, with `Pictures` off; never a skipped icon), an embedded object, or a chart or SmartArt with
+  nothing readable in the file. Charts and shapes drawn in PowerPoint aren't pictures, so their text is all there is.
+
 ## Using it from a tool
 
 Tools reference these libraries as a **sibling checkout**: clone this repo next to the tool's repo, and add project references.
@@ -588,7 +631,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, and RepoCommit on a temporary repository) under AOT.
+`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, and Decks on a deck built in memory) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 
