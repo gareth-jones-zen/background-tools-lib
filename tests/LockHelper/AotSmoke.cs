@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using ActivityJournal;
+using BackgroundTools.Frontmatter;
 using Decks;
 using M365Graph;
 using PyCompat;
@@ -12,7 +13,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) and Decks (a deck built in memory, its picture pulled out). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -103,6 +104,14 @@ internal static class AotSmoke
         Check(deck.Pictures.SingleOrDefault()?.Name == "slide-01-1.png"
               && DeckMarkdown.Write(deck, new DeckMarkdownOptions { PicturesFolder = "d-assets" })
                  == "## Slide 1: Smoke\n\nHello\n\n![Slide 1, picture 1](d-assets/slide-01-1.png)\n", "Decks");
+
+        // Frontmatter: a value written, a broken header checked and repaired, and read back.
+        var broken = "---\nsource: a \"FW: b\", received c\nnote: 'it''s'\n---\nbody\n";
+        var repaired = Frontmatter.Repair(broken);
+        Check(Frontmatter.Line("status", "On the list: No.3") == "status: 'On the list: No.3'"
+              && Frontmatter.Check(broken).Single().Line == 2 && repaired.Left.Count == 0
+              && Frontmatter.Read(repaired.Text).Get("source") == "a \"FW: b\", received c"
+              && Frontmatter.Read(repaired.Text).Get("note") == "it's", "Frontmatter");
 
         if (problems.Count == 0)
         {

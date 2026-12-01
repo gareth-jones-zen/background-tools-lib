@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <!-- Tests only: proves that what Frontmatter writes, YAML reads back the same, and that what it passes, YAML
+         parses to what Read returns. Never a dependency of the library. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Frontmatter\Frontmatter.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Headers in a folder's shapes with made-up values; byte for byte, so no line-ending conversion. -->
+    <None Include="Corpus\**\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

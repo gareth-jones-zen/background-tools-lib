@@ -20,8 +20,9 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 | `src/CalendarDays` | What a calendar says about a day: leave (your own entries by subject or category, with a minimum of hours; half days and which half), bank holidays, the shared `[leave]` settings, your reports' leave titles, a day away working (a conference by name, or an event shown as working elsewhere), a weekend. The day rules the calendar tools share, so they agree on what counts. Pure: the tool reads the events | Any (`net11.0`) |
 | `src/MeetingRooms` | Meeting rooms: a `[[rooms]]` list in settings, the order rooms are tried in (preferences, floors, the smallest that seats everyone), whether a room is free, whether a room's own schedule shows a given meeting, and rooms' schedules read through free/busy (Graph's getSchedule) | Any (`net11.0`) |
 | `src/Decks` | PowerPoint decks read from their Open XML (no Office, no Open XML SDK) and written as markdown slide by slide: text in reading order, tables, chart data, SmartArt text, notes; optionally the pictures placed on slides pulled out (PNG, JPEG, GIF) and linked where they sit | Any (`net11.0`) |
+| `src/Frontmatter` | A markdown file's frontmatter, kept to the flat subset of YAML the tools' line readers understand: a value written so it reads back (quoted only when needed, single quotes, one line), a header checked line by line with the fix for each problem, a broken header repaired, and values read back. No YAML library | Any (`net11.0`) |
 
-Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms` and `Decks` can later build for other platforms, and any of them could become a NuGet package.
+Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks` and `Frontmatter` can later build for other platforms, and any of them could become a NuGet package.
 
 All the libraries are AOT- and trim-checked (`IsAotCompatible`), build with warnings as errors, and publish under Native AOT with no warnings.
 
@@ -600,6 +601,57 @@ shown.LeftOut                    // the pictures the size cap left out, largest 
   pulled out (every picture, with `Pictures` off; never a skipped icon), an embedded object, or a chart or SmartArt with
   nothing readable in the file. Charts and shapes drawn in PowerPoint aren't pictures, so their text is all there is.
 
+### Frontmatter
+
+A markdown file's header, kept to the flat subset of YAML that the tools read line by line, so that a header a tool
+writes reads in every strict reader (pandoc, VS Code, GitHub) and in the tools' own single-line readers alike.
+
+```csharp
+using BackgroundTools.Frontmatter;
+
+Frontmatter.Line("source", "alex@example.com \"FW: Update\", received 3 Dec")   // source: 'alex@example.com "FW: Update", received 3 Dec'
+Frontmatter.Line("status", "draft")                                              // status: draft
+Frontmatter.Line("shared", ["teams 2026-12-01 10:00", "a, b"])                   // shared: [teams 2026-12-01 10:00, 'a, b']
+
+foreach (var problem in Frontmatter.Check(text))   // line 3: ': ' in an unquoted value; write it as `status: 'a: b'`
+    log(problem.ToString());
+var repair = Frontmatter.Repair(text);             // repair.Text, repair.Fixed, repair.Left
+var header = Frontmatter.Read(text);               // header.Get("status"), header.List("tags"), header.Keys, header.Body
+```
+
+**The subset.** A header is `---` on the first line, then lines that are blank, a `# comment`, `key: value`,
+`key: [a, b]`, or `key:` followed by `- item` lines (indented or not), then `---`. A key is letters, digits, `-` and
+`_`. A value is plain, single-quoted (`''` for a quote), or double-quoted (YAML's escapes), always closed on its line,
+optionally followed by a comment.
+
+- **`Value` and `List` write a value so it reads back as it was:** plain when it can be (`status: draft`,
+  `date: 2026-12-01`, `path: C:\Users\alex`), otherwise single-quoted with `'` doubled. A plain value can't start with
+  `[ ] { } , # & * ! | > ' " % @` or a backtick, or with `- `, `? ` or `: `; can't contain `: ` or ` #`; can't end with
+  `:`; has no space at either end. A list item also can't contain `, [ ] { }` or start with `:`. **Always one line:**
+  line breaks (CRLF counted once), tabs and characters YAML can't print become spaces. An empty value is `''`. No value
+  is typed: `yes`, `null` and `2026-12-01` are text to every reader here. `Line` throws for a key outside the subset.
+- **`Check` names each problem** with its line number in the file (the opening `---` is line 1), its key, the line,
+  what's wrong in plain words, and the line as it should be when the fix is obvious: the value quoted as `Value` would
+  write it (a double-quoted Windows path, `"C:\Users"`, becomes the path as typed; a list with an empty item loses
+  the empty item). **No fix is offered** for a value carried onto a second line, a block value (`|`, `>`), a nested
+  map, a key given twice, a list item with no key above it, a line that isn't `key: value`, a key outside the subset,
+  or a header whose `---` is never closed. Valid YAML outside the subset is reported too, on purpose: a folded value or
+  a nested map is misread by the tools' single-line readers, two of which guard what may be shared. A file without a
+  header has no problems.
+- **`Repair`** re-writes each line `Check` has a fix for, keeping every other byte (line endings, a byte order mark),
+  and checks the result again: `Fixed` is what it changed, `Left` what's still wrong. A value meant as a list but
+  written badly (`[DRAFT] - not yet sent`) becomes one quoted string, which reads as it looked.
+- **`Read`** gives each key's value unquoted (`''` as `'`, double-quoted escapes undone, a trailing comment left off),
+  each list's items (a list's value is its items joined with `, `), the keys in order, and the body after the header.
+  Keys match without regard to case; a key given twice keeps its last value. Lenient: a line that doesn't read gives
+  its raw value; a file with no header, or one never closed, is all body.
+
+**Tested against a real YAML parser** (YamlDotNet, in the test project only): for thousands of generated values and
+lists, what `Value` and `List` write, YamlDotNet reads back the same; for 20,000 generated lines, whatever `Check`
+passes, YamlDotNet parses to what `Read` returns, and whatever `Repair` fixes, it then parses. YamlDotNet reads `:`
+straight after a quoted list item as a map's value, so a list item starting with `:` is always quoted. A corpus of
+headers in a folder's shapes (made-up values) reads cleanly and as YAML does.
+
 ## Using it from a tool
 
 Tools reference these libraries as a **sibling checkout**: clone this repo next to the tool's repo, and add project references.
@@ -631,7 +683,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, and Decks on a deck built in memory) under AOT.
+`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, and Frontmatter on a broken header) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 

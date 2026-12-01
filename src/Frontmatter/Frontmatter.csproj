@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A markdown file's frontmatter, kept to the flat subset of YAML the tools' line readers understand: values
+       written so they read back (quoted only when needed, single quotes, one line), a header checked and repaired,
+       and values read back. Hand-written, no YAML library (YamlDotNet proves it in the tests only). Not
+       Windows-specific. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Frontmatter.Tests" />
+  </ItemGroup>
+</Project>
