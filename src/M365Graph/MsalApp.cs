@@ -129,9 +129,15 @@ internal sealed class CacheBinding(string path, Action<TimeSpan>? sleep = null)
     internal void Load(ITokenCacheSerializer cache)
     {
         var now = Stamp();
+        var returned = false;
         if (now is null && seen is not null)
+        {
             now = WaitForReturn();
-        if (now is null || now == seen)
+            returned = now is not null;
+        }
+        // A file that vanished and came back was replaced, so it's read even if its time and length look the same:
+        // a quick replace can keep both (the file system's clock ticks in milliseconds, and a cache's length rarely moves).
+        if (now is null || (now == seen && !returned))
             return;
         var data = TokenCacheFile.Read(path);
         seen = now;
