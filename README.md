@@ -8,7 +8,8 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 
 | Project | What it does | Platforms |
 |---|---|---|
-| `src/WinBackground` | Running quietly in the background on Windows: power requests (keeping the machine awake), Task Scheduler tasks, single-instance locks between processes, a log that never throws, toast notifications, child processes without a console window flashing up | Windows only (`net11.0-windows`) |
+| `src/WinBackground` | Running quietly in the background on Windows: power requests (keeping the machine awake), Task Scheduler tasks, single-instance locks between processes, a log that never throws, toast notifications (each one recorded), child processes without a console window flashing up, and failures just after a wake retried quietly (`Settling`, `Settle`) | Windows only (`net11.0-windows`) |
+| `src/WinBackground.Portable` | The parts of WinBackground with nothing Windows-only in them, in the same namespace, so a cross-platform library can use them: the failure markers (`ISignInFailure`, `ITransientFailure`, `IDeliveryUnknown`), `Transient` (which failures pass by themselves), `AtomicFile` (a replace that retries and names the file) and `FailureText`. WinBackground references it, so a tool gets it with no change | Any (`net11.0`) |
 | `src/M365Graph` | A small Microsoft Graph client: one sign-in per process, a token cache shared with the Python tools, requests with a timeout and retries, paging, and IPv4 first | Any (`net11.0`) |
 | `src/ClaudeHeadless` | Running Claude Code headless (`claude -p`) from background tools, and surviving the usage limit: one job queue per seat, shared with the Python claude-headless. Also `claude-headless.exe` and its windowless twin | Windows only (`net11.0-windows`) |
 | `src/PyCompat` | The bits of Python's behaviour a port has to reproduce exactly, so its files and output match the Python tool's byte for byte: `str` methods, `json.dumps`, `pathlib`, `datetime`, `re`, `html` and `difflib` | Any (`net11.0`) |
@@ -22,7 +23,7 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 | `src/Decks` | PowerPoint decks read from their Open XML (no Office, no Open XML SDK) and written as markdown slide by slide: text in reading order, tables, chart data, SmartArt text, notes; optionally the pictures placed on slides pulled out (PNG, JPEG, GIF) and linked where they sit | Any (`net11.0`) |
 | `src/Frontmatter` | A markdown file's frontmatter, kept to the flat subset of YAML the tools' line readers understand: a value written so it reads back (quoted only when needed, single quotes, one line), a header checked line by line with the fix for each problem, a broken header repaired, and values read back. No YAML library | Any (`net11.0`) |
 
-Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks` and `Frontmatter` can later build for other platforms, and any of them could become a NuGet package.
+Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `WinBackground.Portable`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks` and `Frontmatter` can later build for other platforms, and any of them could become a NuGet package.
 
 All the libraries are AOT- and trim-checked (`IsAotCompatible`), build with warnings as errors, and publish under Native AOT with no warnings.
 
@@ -114,6 +115,18 @@ end_date = "2027-01-01"       # from this date a run does nothing
 - **Registering:** `task.Enable(exe, args, dir, settings.ToTaskSchedule(kind, timeLimit, startNow))`.
 - **Each run gates itself:** `settings.IsActive(now, out why)` checks `hours`, `days` and `end_date`, so changing those needs no re-registration.
 - **Drift.** The trigger keys (a job's `every_minutes`, `daily_at`, `at_logon`, `after_unlock_minutes`) are fixed when the task is registered, so `ToTaskSchedule` records `settings.Fingerprint(kind)` in the task's description as `(schedule: v1 job every=15 daily=- logon=yes unlock=0)`. `ITask.Status()` now returns `description`, and `ScheduleDrift.Check(task, settings, kind)` (or `Check(status, fingerprint)`, for the watchdog) says `Matches`, `Changed`, `Unknown` (registered before fingerprints) or `NotRegistered`; `ScheduleDrift.Advice(state, tool)` is the line for `autostart status`: "settings changed since this task was registered: run `tool autostart on`".
+
+#### Quieter notifications: settling after a wake, transient failures, named file errors, a record (Dec 2026)
+
+Most false alarms in a week of notifications came from runs that started as the laptop woke, before the network, Edge and Microsoft's single sign-on were ready; every next run worked. These pieces let a tool retry those quietly and notify only a failure that lasts. How a tool adopts them, with the exact calls: [Adopting quieter notifications](#adopting-quieter-notifications-dec-2026).
+
+- **`Settling`**: when the machine last woke, or this session logged on, and whether that was less than the window ago. `Settling.Default` reads the System event log (the newest Kernel-Power 507 or 107, or Power-Troubleshooter 1, through `EvtQuery`/`EvtNext`/`EvtRender`, newest first, one event) and the session's logon time (`WTSQuerySessionInformation`, `WTSSessionInfoEx`): P/Invoke only, no admin rights, UTC throughout, kept 30 seconds. `Since()` is the later of the two (`Last()` says which); `Within(window)` and `Ends(window)` answer for the window, which defaults to `Settling.Window`, set from the tool's top-level `settle_minutes` (`Settling.Configure(settings)`; a whole number 0 to 60, **default 5**, 0 turns it off). **If the event log can't be read**, `Since()` is null, so a tool behaves exactly as it did before, and the log says so once. An unlock isn't a separate signal: a wake is logged before the unlock, and a lock without standby doesn't drop the network. Tests give their own `IWakeSource` (no event log needed).
+- **`Transient.Is(error)`** (and `Transient.Kind`): the failures that pass by themselves, looking through inner exceptions. **Network**: `HttpRequestException` with `NameResolutionError` or `ConnectionError`, `SocketException`, Edge's `net::ERR_INTERNET_DISCONNECTED`, `ERR_NAME_NOT_RESOLVED`, `ERR_NETWORK_CHANGED` and `ERR_NETWORK_IO_SUSPENDED`. **Not ready**: anything marked `ITransientFailure` (EdgeDevTools' `EdgeLaunchException`). **File lock**: an `IOException` sharing or lock violation, `UnauthorizedAccessException`. **Sign-in**: anything marked `ISignInFailure` (M365Graph's and PeopleFirstClient's `SignInNeededException`; a tool's own can carry it). **Never**: anything marked `IDeliveryUnknown` anywhere inside (`GraphDeliveryUnknownException`, `PeopleFirstDeliveryUnknownException`: a write that may have happened is never sent again), a cancellation, a refusal from Graph, a settings error, a safety stop, a bug.
+- **`Settle.RunAsync(run, log)`** (and `Run` for synchronous work): a transient failure inside the window is logged as held ("settle: held, not notified: sync failed 40 s after waking (sign-in: ...); trying again at 08:44:55, notified only if still failing after 08:49:00") and tried again **after 15 seconds, then every 30 seconds**, until it works ("settle: sync worked on try 3, 1 min 25 s after waking") or the window has passed. **The first try that fails after the window is the last**: its exception is thrown unchanged (same type, same stack), so the tool notifies exactly as it did, and **`Settle.Note(error)`** gives the words to add to the notification: " (also failing since 08:44, just after waking)" ("" for any failure that wasn't held). Anything not transient, or outside the window, is thrown at once. Nothing is stored, so it works for a daily job. The worst case for a real failure is about five minutes after a wake; at once at any other time. `SettleOptions` (all optional): `What` for the log, `Window`, `FirstRetry`, `RetryEvery`, `Classify`, and `Settling` and `Delay` for tests.
+- **`Settle.Hold(error, log)`**, for a watcher that keeps its own loop: true (and one "held" line) when the failure is transient and inside the window, so it isn't notified or counted and the next pass decides.
+- **`AtomicFile.Replace(temp, path, what)`** and **`AtomicFile.Write(path, bytes, what)`**: the replace retried on a sharing lock or access denied (10 tries, about 5.5 seconds), then the same exception type with "Couldn't replace C:\Users\you\AppData\Local\my-tools\state.json (my-tool's record of kept mail): access denied; another program (antivirus, OneDrive, another tool) had it open", the original inside. .NET's own "Access to the path is denied." names no file. ClaudeHeadless' job queue, ReviewQueue's queue, ActivityJournal's pruning and M365Graph's token cache use it.
+- **`FailureText.Line(error)`** for a "run failed" log line: the type and message, and for an access-denied or sharing error that names no file, where it came from: "(in MyTool.StateFiles.Save)", the first method outside System and Microsoft in the stack trace (Native AOT keeps method names unless a tool turns `StackTraceSupport` off).
+- **Every notification is recorded.** `Toast.Notify` first appends one JSON line (when, the exe's name, the title) to `%LOCALAPPDATA%\WinBackground\notifications.jsonl` (`NotificationRecord.DefaultPath`), under a short lock between processes, dropping lines older than 90 days about once a day; it never throws. Nothing reads it automatically; `NotificationRecord.Read(path, since)` counts them for a review. No tool needs a change for this.
 
 #### ITask's later members have defaults (v0.3)
 
@@ -213,7 +226,11 @@ During the move from Python, .NET and Python tools sign in through **the same ca
 - writes follow m365-graph 0.1.1: a temporary file beside the cache, then one atomic replace, with Windows' brief sharing locks retried;
 - a damaged file (stray text after the JSON, as two interleaved writers once left) is read up to the end of its first complete JSON value.
 
-There is **no lock between processes**, because the Python tools take none: the last writer wins, which is safe because every refresh token written stays valid.
+**A lock between processes, and a second look (Dec 2026).** Every writer is .NET now, so `TokenCacheFile.Write` takes a named mutex, `m365-token-cache-{key}` (`TokenCacheFile.LockName(path)`: the first 16 hex characters of the SHA-256 of the full path, lower-cased), for the temporary write and the replace (milliseconds), and `Read` waits up to 5 seconds for it, then reads anyway. The last writer still wins, which is safe because every refresh token written stays valid. And because a read during another program's sign-in once found no account and notified "needs a sign-in" for nothing:
+
+- **When the cache has no account and nobody is there to sign in**, the sign-in reads the file again after 2 and then 5 seconds before throwing "No cached sign-in", and logs what it found each time (`TokenCacheFile.Describe`: "cache file absent", "present, 14 KB, no accounts, written 12:35:01", "present, 1 account, ..."; never a token), so the next one is diagnosed, not guessed. Someone at the console isn't kept waiting.
+- **A cache file that was there and has vanished** is waited for (up to 5 seconds), as a replace in flight, rather than read as no sign-in.
+- **The lock only helps among tools on this version; the second look helps each tool the day it's rebuilt.**
 
 This was checked against a copy of a real cache: .NET redeemed a refresh token Python had written, Python redeemed one .NET had written, and each reused the access token the other had just written (also from a Native AOT build).
 
@@ -316,6 +333,7 @@ if (await edge.FindTextAsync(page, "Sign in", exact: true) is { } at)
 - **No reflection:** messages are written with `Utf8JsonWriter` and read with `JsonDocument`.
 - **It only reads and clicks.** Nothing in it reads or changes cookies or storage, or types into a page.
 - **`EdgeProfile`**: `Key(path)` is the 16-character key win-background (Python) gives the same profile, byte for byte: it spells the path as `str(pathlib.Path(os.path.abspath(p)))` does and lower-cases as Python's `str.lower()` does (`PyStr.Lower`, which differs from .NET's for U+0130 and a final capital sigma). So a .NET and a Python tool sharing a profile lock the same mutex. `IsOpen(path)` says whether an Edge has the profile open (Edge holds `lockfile` in it, shared for reading only, and deletes it on close); `LaunchAsync` checks it rather than handing a second Edge to the first.
+- **A profile in use is waited for (Dec 2026).** `LaunchAsync` waits up to `EdgeLaunchOptions.ProfileWait` (**2 minutes**; zero doesn't wait), looking every 2 seconds and logging once through `EdgeLaunchOptions.Log` ("edge: the profile is in use; waiting up to 2 minutes"), then throws `EdgeLaunchException` as before. **`CloseAsync` returns only once the profile is free** (up to 20 seconds after Edge exits or is ended), so a tool's lock on the profile is released when the next tool can really open it: one tool's Edge was ended and its lock released, and another tool found the profile still open 19 seconds later and gave up for the day. `EdgeLaunchException` is an `ITransientFailure`, so `Settle` retries it just after a wake.
 - **`MicrosoftSignIn`**: one probe script per tab reports what's showing (the address, a button, an account tile, password, email, code and approval prompts, Windows Hello), and `Classify` decides, in C# where it's tested without a browser, whether it's the account picker (which needs no one) or something that needs a person.
 
 It lives apart from `WinBackground` because it's about Edge, and so `EdgeProfile` sits with it: a future Playwright-based project can reference this small project for the profile key.
@@ -343,6 +361,8 @@ foreach (var person in await api.TeamMembersAsync(me))
 - **`GetWithEtagAsync(path)` and `PostAsync(path, body, headers)` (20 Nov 2026): People First refuses a write to a record with 412 unless it carries `If-Match` with the ETag of the GET it was read from** (its web app does the same). `GetWithEtagAsync` returns the JSON and the `ETag` header (null if none); `PostAsync`'s `headers` adds `If-Match` (the usual headers can't be replaced), and the POST is still never resent: a 412 is a refusal, with `Status`, like any 4xx.
 - **Edge closes as soon as the token is captured.** People First needs only the bearer token, `TenantCode`, an empty `EnvironmentCode` and `Accept`, and no cookies, so the API is read with `HttpClient` (IPv4 first, 60-second timeout) after the browser has gone. Checked on a copy of a real profile on 13 Nov 2026: `/profile`, `team/people` and `team` were byte-identical to Python's, compared by hash and length only.
 - **A sign-in that needs a person stops at once.** Python's only check was for a password box, so an Authenticator prompt, Windows Hello or an email box sat there for the full 3 minutes (found by the DevTools spike, 12 Nov 2026). Now, unattended, any Microsoft page that needs a person raises `SignInNeededException` on the next look, and any other Microsoft page still showing 20 seconds after the account tile was clicked (or after it appeared) does too. Redirects through Microsoft pass in a second or two, so they aren't cut short. A sign-in window never stops early: a person is there.
+- **A sign-in that doesn't finish in time is a `SignInTimedOutException` (Dec 2026)**, a `SignInNeededException` (no longer sealed), so every catch of that still catches it, while a log or a test can tell a timeout from "wants a password or MFA" (`Limit` says how long it had). Both are `ISignInFailure`, so `Settle` holds them just after a wake.
+- **Just after a wake or logon, an unattended sign-in gets 45 seconds, not 3 minutes** (`SessionOptions.SettlingWait`; only when `Minutes` isn't given, and never for a sign-in window), so a sign-in that would never finish doesn't use up the settling window in one try and `Settle` can try again. It's logged: "people first: just after waking, so the sign-in gets 45 s (3 minutes otherwise)". Outside the window it's 3 minutes, as before.
 - **The profile lock** is `people-first-edge-{EdgeProfile.Key(profile)}`, the same named mutex as Python's, so Python and .NET tools take turns on a shared profile (tested both ways against Python itself). Without a held lock, `Session.OpenAsync` takes it only while Edge is open, a few seconds.
 - **Hold one `ProfileLock` for a run.** Python's lock is re-entrant within a process; `NamedLock` isn't. A tool that wants the profile for more than one sign-in takes `ProfileLock.AcquireAsync(profile)` once and passes it in `SessionOptions.HeldLock`. Taking a second one for the same profile while the process holds the first throws `InvalidOperationException` at once, rather than waiting 15 minutes on itself.
 - **`PostAsync(path, body)` is the one write (17 Nov 2026, for team-leave's leave approvals), and it's never resent.** It sends the same headers as a GET, with the body as JSON, and has no retry at all, so a failure says whether it might have happened: a 4xx is a `PeopleFirstException` with `Status` (refused: nothing happened); a name that didn't resolve, a connection that never opened or a failed TLS handshake is one with `NeverSent` (the IPv4-first connect now marks its failure as `HttpRequestError.ConnectionError`, so it's recognised); a timeout, a dropped connection, a 5xx or a 2xx whose reply isn't JSON is a `PeopleFirstDeliveryUnknownException` (it may or may not have happened, so read back rather than send it again). A GET's refusal carries `Status` too.
@@ -685,6 +705,54 @@ source/repos/
 
 A project that references `WinBackground` has to target `net11.0-windows` too. In a GitHub workflow, check out both repositories side by side (`actions/checkout` with `path:`).
 
+## Adopting quieter notifications (Dec 2026)
+
+**What a tool gets just by being rebuilt**, with no change of its own: every notification recorded (`NotificationRecord`); Edge launches that wait up to 2 minutes for a profile in use, and closes that return once the profile is free; the token cache's lock, its second look before "No cached sign-in" and the log line saying what it found; People First's 45-second sign-in just after a wake, and `SignInTimedOutException`; named file errors from the review queue, the activity journal, the job queue and the token cache. **A tool's own test** that expects exactly `SignInNeededException` from People First for a timeout now gets `SignInTimedOutException` (use `Assert.ThrowsAnyAsync<SignInNeededException>`, or the new type).
+
+**What takes a few lines** (`using WinBackground;`):
+
+1. **The window, once, after reading the settings.** `settle_minutes` is a top-level setting, usually in the base config; a tool that checks its top-level keys must accept it.
+
+   ```csharp
+   Settling.Configure(rawSettings, configPath);   // the merged top-level TomlTable; absent is 5 minutes, 0 turns it off
+   ```
+
+2. **A scheduled job: wrap the work, add the note where it notifies.** The work must let its failure out (a catch that notifies inside it has to move outside `Settle`, or rethrow), and take its own locks (the run lock, the Edge profile) inside, so they're free while it waits.
+
+   ```csharp
+   try
+   {
+       await Settle.RunAsync(() => Runner.RunAsync(config, cancel), log, new SettleOptions { What = "sync" }, cancel);
+       // or, synchronous: Settle.Run(() => Sync.Run(config), log, new SettleOptions { What = "sync" });
+   }
+   catch (Exception error)
+   {
+       log($"sync failed: {FailureText.Line(error)}{Settle.Note(error)}");
+       Toast.Notify("my-tool: sync failed", [error.Message + Settle.Note(error)]);
+   }
+   ```
+
+3. **A watcher: the same around each pass** (it then retries inside its loop while settling), or, to keep its loop as it is, hold the failure and let the next pass decide:
+
+   ```csharp
+   await Settle.RunAsync(() => PassAsync(cancel), log, new SettleOptions { What = "pass" }, cancel);
+
+   catch (Exception error) when (Settle.Hold(error, log))
+   {
+       // held just after a wake: not notified, not counted towards the third-failure rule
+   }
+   ```
+
+4. **A state file the tool replaces itself:** the replace retried and named.
+
+   ```csharp
+   AtomicFile.Write(path, bytes, "my-tool's record of kept mail");   // or AtomicFile.Replace(temp, path, what)
+   ```
+
+5. **The "run failed" log line:** `FailureText.Line(error)` instead of `$"{error.GetType().Name}: {error.Message}"`, so an access denied that names no file says which method it came from.
+
+**In a tool's tests**, give `Settle` a fake clock and wake rather than the machine's: `new SettleOptions { Settling = new Settling(fakeWakes, () => now, TimeSpan.Zero), Delay = (wait, _) => { now += wait; return Task.CompletedTask; } }`, where `fakeWakes` is an `IWakeSource` returning the wake time. A held line in a tool's log ("settle: held, not notified: ... just after waking") is the retry working, not a fault.
+
 ## Building
 
 Needs the .NET 11 SDK (`global.json` pins 11.0.100, rolling forward to later feature bands). Tests use xunit v3 on the Microsoft Testing Platform.
@@ -696,7 +764,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, and Frontmatter on a broken header) under AOT.
+`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 

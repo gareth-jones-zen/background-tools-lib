@@ -13,7 +13,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -131,6 +131,42 @@ internal static class AotSmoke
               && Frontmatter.Read(repaired.Text).Get("source") == "a \"FW: b\", received c"
               && Frontmatter.Read(repaired.Text).Get("note") == "it's", "Frontmatter");
 
+        // Quieter notifications (Dec 2026): the System event log and the session's logon read through P/Invoke (either
+        // may be unknown on a build machine, and an unreadable log may throw IOException), Settle on a fake clock,
+        // Transient, AtomicFile, the notification record, and the token cache's lock and description.
+        var realWakes = new SystemWakeSource();
+        try
+        {
+            Check(realWakes.LastWakeUtc() is not { } woke || woke < DateTime.UtcNow.AddMinutes(1), "SystemWakeSource wake");
+        }
+        catch (IOException)
+        {
+        }
+        Check(realWakes.LogonUtc() is not { } logon || logon < DateTime.UtcNow.AddMinutes(1), "SystemWakeSource logon");
+        var wake = new DateTime(2026, 12, 2, 8, 44, 0, DateTimeKind.Utc);
+        var now = wake.AddSeconds(40);
+        var settling = new Settling(new SmokeWakes(wake), () => now, TimeSpan.Zero);
+        var tries = 0;
+        var settled = Settle.Run(() => ++tries == 1 ? throw new HttpRequestException(HttpRequestError.NameResolutionError, "no DNS") : "ok", null,
+            new SettleOptions { Settling = settling, Window = TimeSpan.FromMinutes(5), Delay = (w, _) => { now += w; return Task.CompletedTask; } });
+        Check(settled == "ok" && tries == 2 && settling.Within(TimeSpan.FromMinutes(5)) && !Transient.Is(new FormatException()), "Settle");
+        var quietFolder = Directory.CreateTempSubdirectory("aot-quiet-").FullName;
+        try
+        {
+            var target = Path.Combine(quietFolder, "state.json");
+            AtomicFile.Write(target, "{}"u8.ToArray(), "a smoke file");
+            var record = Path.Combine(quietFolder, "notifications.jsonl");
+            Check(File.ReadAllText(target) == "{}" && NotificationRecord.TryAppend(record, "smoke", "é")
+                  && NotificationRecord.Read(record).SingleOrDefault()?.Title == "é", "AtomicFile and NotificationRecord");
+            var cache = Path.Combine(quietFolder, "msal-cache.json");
+            Check(TokenCacheFile.Write(cache, "{\"Account\": {\"a\": {}}}"u8.ToArray()) && TokenCacheFile.Read(cache) is { Length: > 0 }
+                  && TokenCacheFile.Describe(cache).Contains("1 account", StringComparison.Ordinal), "TokenCacheFile lock");
+        }
+        finally
+        {
+            Directory.Delete(quietFolder, true);
+        }
+
         if (problems.Count == 0)
         {
             Console.WriteLine("ok");
@@ -164,6 +200,13 @@ internal static class AotSmoke
             Add("ppt/media/image1.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, 0]);
         }
         return memory.ToArray();
+    }
+
+    private sealed class SmokeWakes(DateTime wake) : IWakeSource
+    {
+        public DateTime? LastWakeUtc() => wake;
+
+        public DateTime? LogonUtc() => null;
     }
 
     private sealed class Fake : HttpMessageHandler
