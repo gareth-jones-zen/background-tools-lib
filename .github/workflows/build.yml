@@ -18,6 +18,9 @@ jobs:
         run: dotnet build -c Release
       - name: Test
         run: dotnet test -c Release --no-build
+        env:
+          # The live task test: a throwaway \right-hand-test\<guid>\ folder on the runner, removed afterwards.
+          WINBACKGROUND_LIVE_TASKS: "1"
       - name: Native AOT check
         run: dotnet publish tests/LockHelper -c Release -r win-x64 -o out/aot
       - name: Run the AOT build

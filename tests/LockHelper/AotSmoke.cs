@@ -43,6 +43,24 @@ internal static class AotSmoke
         var echo = Shell.Run(Environment.ProcessPath!, ["echo"], TimeSpan.FromSeconds(30), stdin: "x\n", utf8: true);
         Check(echo.ExitCode == 7 && echo.StandardOutput.Contains("x\n", StringComparison.Ordinal), "Shell.Run");
 
+        // WinBackground v0.7: the folder, ownership, a read-only status of a made-up task in a made-up folder, and the
+        // guard refusing a change before anything runs.
+        Check(TaskFolder.For(null, "Test User") == @"\right-hand\Test User\" && TaskFolder.Resolve(@"\a\b", "x") == (@"\a\", "b")
+              && TaskOwnership.Of(Environment.ProcessPath, AppContext.BaseDirectory) == TaskOwner.ThisCopy, "TaskFolder");
+        var madeUp = new ScheduledTask($@"\background-tools-lib-aot-{Guid.NewGuid():N}\x");
+        Check(madeUp.Status() is null, "ScheduledTask.Status");
+        var guard = Environment.GetEnvironmentVariable(TaskFolder.GuardVariable);
+        Environment.SetEnvironmentVariable(TaskFolder.GuardVariable, "off");
+        try
+        {
+            var refused = new ScheduledTask(madeUp.Name) { Log = _ => { } };
+            Check(!refused.Disable() && refused.Enable(@"C:\x\x.exe", ["run"], null).StartsWith("not registered", StringComparison.Ordinal), "the RIGHT_HAND_TASKS guard");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(TaskFolder.GuardVariable, guard);
+        }
+
         var graph = new GraphClient(new GraphClientOptions { Log = _ => { } }, new Fake(),
             token: (_, _) => Task.FromResult("t"), delay: (_, _) => Task.CompletedTask);
         var reply = await graph.SendRawAsync(HttpMethod.Post, "/x", Encoding.UTF8.GetBytes("<p/>"), "text/html", GraphRetryPolicy.Write);

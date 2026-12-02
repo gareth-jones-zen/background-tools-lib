@@ -46,36 +46,93 @@ public interface ITask
 /// The task runs as you, only while you're logged on, so it needs no admin rights. It catches up a start
 /// missed while the laptop was off or asleep. A watcher is restarted if it crashes and never stopped for
 /// running too long. Run the tool's own executable directly, never through a wrapper such as a console window
-/// or `powershell -File`: stopping the task then stops only the wrapper.</summary>
+/// or `powershell -File`: stopping the task then stops only the wrapper.
+///
+/// <para><b>Where, and whose (v0.7).</b> A bare name ("mail-triage watch") lives in <see cref="TaskFolder.Current"/>
+/// (<c>\right-hand\&lt;username&gt;\</c>, or <c>RIGHT_HAND_TASK_FOLDER</c>); a name with a backslash is used as given.
+/// A bare name's task registered before v0.7 sits in the root, <c>\</c>, and is still found there when it's this
+/// copy's, until <see cref="Enable(string, IReadOnlyList{string}, string?, TaskSchedule)"/> moves it. Enable and
+/// Disable change only a task whose exe is in this copy's folder (<see cref="OwnerDirectory"/>) or no longer exists
+/// (<see cref="TaskOwnership"/>); another live copy's is refused with <see cref="TaskOwnedElsewhereException"/>.
+/// With <c>RIGHT_HAND_TASKS=off</c> nothing that changes a task runs: it's logged and nothing is done.</para></summary>
 public sealed class ScheduledTask(string name, string description = "", IReadOnlyDictionary<string, string>? results = null) : ITask
 {
     private const string NotRunYet = "267011", Running = "267009";   // SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING
+    private const string OldPlaceNote = " (old place)";
     private readonly IReadOnlyDictionary<string, string> results = results ?? new Dictionary<string, string>();
 
     public string Name { get; } = name;
     public string Description { get; } = string.IsNullOrEmpty(description) ? name : description;
 
-    /// <summary>PowerShell: the task's -TaskName, and its -TaskPath when it's in a folder ("\Claude EA\Transcript
-    /// watcher"). Passing the whole path as -TaskName finds nothing.</summary>
-    public string Which
-    {
-        get
-        {
-            var trimmed = Name.Trim('\\');
-            var cut = trimmed.LastIndexOf('\\');
-            if (cut < 0)
-                return $"-TaskName {Shell.Quote(trimmed)}";
-            return $"-TaskName {Shell.Quote(trimmed[(cut + 1)..])} -TaskPath {Shell.Quote("\\" + trimmed[..cut] + "\\")}";
-        }
-    }
+    /// <summary>The folder this copy's own exe is in: a task whose exe is here is this copy's. Default
+    /// <see cref="AppContext.BaseDirectory"/>.</summary>
+    public string OwnerDirectory { get; init; } = AppContext.BaseDirectory;
+
+    /// <summary>Treat any task of this name as this copy's: only for removing a predecessor's task by its old name (a
+    /// Python tool's, which runs another program), never for the tool's own task.</summary>
+    public bool AnyOwner { get; init; }
+
+    /// <summary>Where a refusal or a move is told (default: standard error, which a console shows and a background
+    /// exe drops).</summary>
+    public Action<string> Log { get; init; } = text => Console.Error.WriteLine(text);
+
+    /// <summary>Runs a script (default <see cref="Shell.PowerShell"/>); tests put a fake here.</summary>
+    internal Func<string, Completed> RunScript { get; init; } = script => Shell.PowerShell(script);
+
+    /// <summary>Reads an environment variable; tests put a fake here.</summary>
+    internal Func<string, string?> Variables { get; init; } = Environment.GetEnvironmentVariable;
+
+    internal string UserName { get; init; } = Environment.UserName;
+
+    /// <summary>Where a task was before v0.7: the root. The live test points it at a throwaway folder.</summary>
+    internal string RootFolder { get; init; } = TaskFolder.Root;
+
+    internal Func<string, bool> FileExists { get; init; } = File.Exists;
+
+    /// <summary>The folder this task is registered in: <see cref="TaskFolder.Current"/> for a bare name.</summary>
+    public string Folder => Place.Folder;
+
+    /// <summary>The task's name without its folder.</summary>
+    public string Leaf => Place.Leaf;
+
+    private (string Folder, string Leaf) Place =>
+        TaskFolder.Resolve(Name, TaskFolder.For(Variables(TaskFolder.OverrideVariable), UserName));
+
+    /// <summary>The root, when a bare name's task may still be there from before v0.7; null otherwise.</summary>
+    private string? OldPlace =>
+        !Name.Contains('\\') && !string.Equals(Folder, TaskFolder.Normalise(RootFolder), StringComparison.OrdinalIgnoreCase)
+            ? TaskFolder.Normalise(RootFolder)
+            : null;
+
+    /// <summary>PowerShell: the task's -TaskName and -TaskPath ("-TaskName 'mail-triage watch' -TaskPath
+    /// '\right-hand\alex.morgan\'"). Passing the whole path as -TaskName finds nothing, and -TaskName alone finds a
+    /// task of that name in any folder.</summary>
+    public string Which => WhichIn(Folder);
+
+    private string WhichIn(string folder) => $"-TaskName {Shell.Quote(Leaf)} -TaskPath {Shell.Quote(folder)}";
 
     /// <summary>The PowerShell that registers the task, for tests and dry runs.</summary>
     public string EnableScript(string exe, IReadOnlyList<string> args, string? workingDir) =>
         EnableScript(exe, args, workingDir, TaskSchedule.Watcher);
 
-    /// <summary>The PowerShell that registers the task with a given schedule (win-background's Task.enable).</summary>
-    public string EnableScript(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule)
+    /// <summary>The PowerShell that registers the task with a given schedule (win-background's Task.enable), with
+    /// no task in the root to move.</summary>
+    public string EnableScript(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule) =>
+        EnableScript(exe, args, workingDir, schedule, moveFromRoot: false);
+
+    /// <summary>The PowerShell that registers the task, all or nothing:
+    /// <list type="number">
+    /// <item>register it in its folder <b>disabled</b>, so no trigger fires it yet (replacing this copy's task there,
+    /// stopped first). If that fails, nothing has changed;</item>
+    /// <item>with <paramref name="moveFromRoot"/>, stop the root's task of the same name, wait for its process to exit,
+    /// and unregister it. If that fails, the new one is removed and the old one put back as it was;</item>
+    /// <item>enable the new one, and start it unless the schedule says not to. If that fails, the same.</item>
+    /// </list>
+    /// So two enabled copies never exist together, and a failure never leaves none where there was one. Prints
+    /// "moved" when a root task was taken out.</summary>
+    public string EnableScript(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule, bool moveFromRoot)
     {
+        ArgumentNullException.ThrowIfNull(schedule);
         schedule.Validate();
         var line = Shell.ListToCommandLine(args);
         var folder = workingDir is null
@@ -100,19 +157,86 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
         var limits = schedule.KeepRunning
             ? "-ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)"
             : $"-ExecutionTimeLimit (New-TimeSpan -Seconds {(long)schedule.TimeLimit.TotalSeconds})";
-        return $"""
+        var root = moveFromRoot ? OldPlace : null;
+        var rootWhich = root is null ? null : WhichIn(root);
+        var restoreRoot = rootWhich is null ? "" : $$"""
 
+              if ($rootXml -and -not (Get-ScheduledTask {{rootWhich}} -ErrorAction SilentlyContinue)) {
+                try { Register-ScheduledTask -Xml $rootXml {{rootWhich}} | Out-Null } catch { }
+              }
+              if ($rootWasRunning) { try { Start-ScheduledTask {{rootWhich}} } catch { } }
+            """;
+        var moveRoot = rootWhich is null ? "" : $$"""
+
+            # 2. Take the old task out of the root, once its process has gone.
+            $old = Get-ScheduledTask {{rootWhich}} -ErrorAction SilentlyContinue
+            if ($old) {
+              try {
+                $rootXml = Export-ScheduledTask {{rootWhich}}
+                $rootWasRunning = $old.State -eq 'Running'
+                $taskArgs = $old.Actions[0].Arguments
+                Stop-ScheduledTask {{rootWhich}}
+                $deadline = (Get-Date).AddSeconds(30)
+                while ($taskArgs -and (Get-Date) -lt $deadline) {
+                  $alive = {{AliveFilter}}
+                  if (-not $alive) { break }
+                  Start-Sleep -Milliseconds 500
+                }
+                if ($taskArgs -and ({{AliveFilter}})) { throw 'its process was still running 30 seconds after it was stopped' }
+                Unregister-ScheduledTask {{rootWhich}} -Confirm:$false
+                'moved'
+              } catch {
+                $why = $_.Exception.Message
+                Undo-Move
+                Stop-Move ('Couldn''t take the old task out of the root folder, so it was left as it was: ' + $why)
+              }
+            }
+            """;
+        return $$"""
+
+            # winbackground: enable
             $ErrorActionPreference = 'Stop'
             $me = "$env:USERDOMAIN\$env:USERNAME"
-            $action = New-ScheduledTaskAction -Execute {Shell.Quote(exe)} -Argument {Shell.Quote(line)} -WorkingDirectory {Shell.Quote(folder)}
-            $triggers = @({string.Join(", ", triggers)})
+            $action = New-ScheduledTaskAction -Execute {{Shell.Quote(exe)}} -Argument {{Shell.Quote(line)}} -WorkingDirectory {{Shell.Quote(folder)}}
+            $triggers = @({{string.Join(", ", triggers)}})
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-                {limits} -MultipleInstances IgnoreNew
+                {{limits}} -MultipleInstances IgnoreNew -Disable
             $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
-            {StopAndWait()}
-            Register-ScheduledTask {Which} -Action $action -Trigger $triggers -Settings $settings -Principal $principal `
-                -Description {Shell.Quote(schedule.Fingerprint is { } fp ? ScheduleDrift.WithFingerprint(Description, fp) : Description)} -Force | Out-Null
-            {(schedule.StartNow ? "Start-ScheduledTask " + Which : "")}
+            $registered = $false; $folderXml = $null; $folderWasRunning = $false; $rootXml = $null; $rootWasRunning = $false
+            function Undo-Move {
+              if ($registered) { try { Unregister-ScheduledTask {{Which}} -Confirm:$false } catch { } }
+              if ($folderXml -and -not (Get-ScheduledTask {{Which}} -ErrorAction SilentlyContinue)) {
+                try { Register-ScheduledTask -Xml $folderXml {{Which}} | Out-Null } catch { }
+              }
+              if ($folderWasRunning) { try { Start-ScheduledTask {{Which}} } catch { } }{{restoreRoot}}
+            }
+            # The reason alone, on one line (a throw would add PowerShell's position and wrap it at the console's width).
+            function Stop-Move([string]$text) { [Console]::Error.WriteLine($text -replace '[\r\n]+', ' '); exit 1 }
+
+            # 1. Register it in its folder, disabled (replacing this copy's task there, stopped first).
+            $before = Get-ScheduledTask {{Which}} -ErrorAction SilentlyContinue
+            if ($before) { $folderXml = Export-ScheduledTask {{Which}}; $folderWasRunning = $before.State -eq 'Running' }
+            {{StopAndWait()}}
+            try {
+              Register-ScheduledTask {{Which}} -Action $action -Trigger $triggers -Settings $settings -Principal $principal `
+                -Description {{Shell.Quote(schedule.Fingerprint is { } fp ? ScheduleDrift.WithFingerprint(Description, fp) : Description)}} -Force | Out-Null
+              $registered = $true
+            } catch {
+              $why = $_.Exception.Message
+              Undo-Move
+              Stop-Move ('Couldn''t register the task in ' + {{Shell.Quote(Folder)}} + ', so nothing was changed: ' + $why)
+            }
+            {{moveRoot}}
+
+            # 3. Enable it, and start it now unless the schedule says not to.
+            try {
+              Enable-ScheduledTask {{Which}} | Out-Null
+              {{(schedule.StartNow ? "Start-ScheduledTask " + Which : "")}}
+            } catch {
+              $why = $_.Exception.Message
+              Undo-Move
+              Stop-Move ('Couldn''t enable the task, so it was put back as it was: ' + $why)
+            }
 
             """;
     }
@@ -120,12 +244,28 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     public string Enable(string exe, IReadOnlyList<string> args, string? workingDir) =>
         Enable(exe, args, workingDir, TaskSchedule.Watcher);
 
+    /// <summary>Register the task in its folder, moving this copy's task out of the root if it's there (see
+    /// <see cref="EnableScript(string, IReadOnlyList{string}, string?, TaskSchedule, bool)"/>). Throws
+    /// <see cref="TaskOwnedElsewhereException"/> if the folder's task runs another live copy's exe, and
+    /// InvalidOperationException if Task Scheduler refuses. With <c>RIGHT_HAND_TASKS=off</c> nothing is registered,
+    /// and the line returned says so.</summary>
     public string Enable(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule)
     {
-        var done = Shell.PowerShell(EnableScript(exe, args, workingDir, schedule));
+        var line = $"{exe} {Shell.ListToCommandLine(args)}";
+        if (Refused("registered"))
+            return $"not registered (tasks are off here: {TaskFolder.GuardVariable}=off): {line}";
+        var (inFolder, inRoot) = Find();
+        if (inFolder is not null && !MayChange(inFolder))
+            throw Elsewhere(inFolder, "won't replace it");
+        var move = inRoot is not null && MayChange(inRoot);
+        if (inRoot is not null && !move)
+            Log($"'{Leaf}' in the root folder runs {inRoot.Exe}, not this copy, so it was left alone; remove it in Task Scheduler if it's no longer wanted.");
+        var done = RunScript(EnableScript(exe, args, workingDir, schedule, move));
         if (done.ExitCode != 0)
             throw new InvalidOperationException($"Couldn't create the task: {Clip(done)}");
-        return $"{exe} {Shell.ListToCommandLine(args)}";
+        if (Lines(done).Contains("moved"))
+            Log($"'{Leaf}' moved from the root folder to {Folder}.");
+        return line;
     }
 
     /// <summary>PowerShell: the processes still running the task, found by its arguments ($taskArgs) in their
@@ -141,12 +281,14 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     /// Stop-ScheduledTask returns before the process exits. Starting again at once lost the race on 11 Nov 2026:
     /// the new watcher found the old one still holding its single-instance lock and exited, then the old one
     /// exited too, leaving no watcher at all. The process is found by the task's own arguments.</summary>
-    public string StopAndWait() => $$"""
+    public string StopAndWait() => StopAndWait(Which);
 
-        $existing = Get-ScheduledTask {{Which}} -ErrorAction SilentlyContinue
+    private static string StopAndWait(string which) => $$"""
+
+        $existing = Get-ScheduledTask {{which}} -ErrorAction SilentlyContinue
         if ($existing) {
           $taskArgs = $existing.Actions[0].Arguments
-          Stop-ScheduledTask {{Which}}
+          Stop-ScheduledTask {{which}}
           $deadline = (Get-Date).AddSeconds(30)
           while ($taskArgs -and (Get-Date) -lt $deadline) {
             $alive = {{AliveFilter}}
@@ -158,15 +300,19 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
 
     public bool Stop()
     {
-        var done = Shell.PowerShell($"""
-            {StopAndWait()}
+        if (Refused("stopped") || Target() is not { } which)
+            return false;
+        var done = RunScript($"""
+
+            # winbackground: stop
+            {StopAndWait(which)}
             if ($existing) {"{"} 'stopped' {"}"}
             exit 0
 
             """);
         if (done.ExitCode != 0)
             throw new InvalidOperationException($"Couldn't stop the task: {Clip(done)}");
-        return done.StandardOutput.Contains("stopped");
+        return Lines(done).Contains("stopped");
     }
 
     /// <summary>Stop the task, wait (up to 30 seconds) for its process to exit, and start it again. Never with
@@ -175,11 +321,15 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     /// there after the wait, nothing is started and this throws: the old version carries on running.</summary>
     public bool Restart()
     {
-        var done = Shell.PowerShell($$"""
-            {{StopAndWait()}}
+        if (Refused("restarted") || Target() is not { } which)
+            return false;
+        var done = RunScript($$"""
+
+            # winbackground: restart
+            {{StopAndWait(which)}}
             if ($existing) {
               if ($taskArgs -and ({{AliveFilter}})) { 'still-running'; exit 0 }
-              Start-ScheduledTask {{Which}}
+              Start-ScheduledTask {{which}}
               'restarted'
             }
             exit 0
@@ -187,56 +337,103 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
             """);
         if (done.ExitCode != 0)
             throw new InvalidOperationException($"Couldn't restart the task: {Clip(done)}");
-        if (done.StandardOutput.Contains("still-running"))
+        if (Lines(done).Contains("still-running"))
             throw new InvalidOperationException("The task's process was still running 30 seconds after it was stopped, so nothing was started; it carries on as it was. Try again, or end the process in Task Manager.");
-        return done.StandardOutput.Contains("restarted");
+        return Lines(done).Contains("restarted");
     }
 
     public bool Start()
     {
-        var done = Shell.PowerShell($$"""
+        if (Refused("started") || Target() is not { } which)
+            return false;
+        var done = RunScript($$"""
 
-            $existing = Get-ScheduledTask {{Which}} -ErrorAction SilentlyContinue
-            if ($existing) { Start-ScheduledTask {{Which}}; 'started' }
+            # winbackground: start
+            $existing = Get-ScheduledTask {{which}} -ErrorAction SilentlyContinue
+            if ($existing) { Start-ScheduledTask {{which}}; 'started' }
             exit 0
 
             """);
         if (done.ExitCode != 0)
             throw new InvalidOperationException($"Couldn't start the task: {Clip(done)}");
-        return done.StandardOutput.Contains("started");
+        return Lines(done).Contains("started");
     }
 
+    /// <summary>Stop and remove this copy's task, in its folder and (for a bare name) in the root, and the folder
+    /// too once it's empty. A task of the same name that runs another live copy's exe is left, and
+    /// <see cref="TaskOwnedElsewhereException"/> thrown after this copy's are removed. False if there was nothing
+    /// to remove.</summary>
     public bool Disable()
     {
-        var done = Shell.PowerShell($"""
-            {StopAndWait()}
-            if ($existing) {"{"} Unregister-ScheduledTask {Which} -Confirm:$false; 'removed' {"}"}
-            exit 0
-
-            """);
-        if (done.ExitCode != 0)
-            throw new InvalidOperationException($"Couldn't remove the task: {Clip(done)}");
-        return done.StandardOutput.Contains("removed");
+        if (Refused("removed"))
+            return false;
+        var (inFolder, inRoot) = Find();
+        var remove = new List<string>();
+        Found? refused = null;
+        foreach (var found in new[] { inFolder, inRoot })
+        {
+            if (found is null)
+                continue;
+            if (MayChange(found))
+                remove.Add(found.Folder);
+            else
+                refused ??= found;
+        }
+        var removed = false;
+        if (remove.Count > 0)
+        {
+            var done = RunScript(DisableScript(remove));
+            if (done.ExitCode != 0)
+                throw new InvalidOperationException($"Couldn't remove the task: {Clip(done)}");
+            removed = Lines(done).Contains("removed");
+        }
+        if (refused is not null)
+            throw Elsewhere(refused, removed ? "removed this copy's, and left that one" : "left it");
+        return removed;
     }
 
+    /// <summary>The PowerShell that removes the task from each of these folders, then the task's own folder if it's
+    /// a bare name's and is left empty (any failure there ignored).</summary>
+    internal string DisableScript(IReadOnlyList<string> folders)
+    {
+        var parts = new List<string> { "\n# winbackground: disable" };
+        foreach (var folder in folders)
+        {
+            var which = WhichIn(folder);
+            parts.Add(StopAndWait(which));
+            parts.Add($"if ($existing) {{ Unregister-ScheduledTask {which} -Confirm:$false -ErrorAction Stop; 'removed' }}");
+        }
+        if (OldPlace is not null)
+        {
+            var path = Folder.TrimEnd('\\');
+            var cut = path.LastIndexOf('\\');
+            var parent = cut <= 0 ? "\\" : path[..cut];
+            parts.Add($$"""
+                try {
+                  $service = New-Object -ComObject Schedule.Service
+                  $service.Connect()
+                  $mine = $service.GetFolder({{Shell.Quote(path)}})
+                  if ($mine.GetTasks(1).Count -eq 0 -and $mine.GetFolders(0).Count -eq 0) {
+                    $service.GetFolder({{Shell.Quote(parent)}}).DeleteFolder({{Shell.Quote(path[(cut + 1)..])}}, 0)
+                    'folder-removed'
+                  }
+                } catch { }
+                """);
+        }
+        parts.Add("exit 0\n");
+        return string.Join("\n", parts);
+    }
+
+    /// <summary>The task in its folder; if there's none, this copy's in the root (registered before v0.7), with
+    /// <c>folder</c> saying which ("\right-hand\alex.morgan\", or "\ (old place)"). Null if there's neither.</summary>
     public IReadOnlyDictionary<string, string>? Status()
     {
-        var done = Shell.PowerShell($$"""
-
-            $task = Get-ScheduledTask {{Which}} -ErrorAction SilentlyContinue
-            if ($task) {
-              $info = Get-ScheduledTaskInfo {{Which}}
-              "state=$($task.State)"
-              "command=$($task.Actions[0].Execute) $($task.Actions[0].Arguments)"
-              "last_run=$($info.LastRunTime)"
-              "last_result=$($info.LastTaskResult)"
-              "next_run=$($info.NextRunTime)"
-              "description=$(($task.Description -replace '[\r\n]+', ' '))"
-            }
-            exit 0
-
-            """);
-        return ParseStatus(done.StandardOutput);
+        var (inFolder, inRoot) = Find();
+        if (inFolder is not null)
+            return inFolder.Status(Interpret, "");
+        if (inRoot is not null && Mine(inRoot))
+            return inRoot.Status(Interpret, OldPlaceNote);
+        return null;
     }
 
     public IReadOnlyDictionary<string, string>? ParseStatus(string text)
@@ -250,6 +447,11 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
             if (cut >= 0)
                 info[line[..cut]] = line[(cut + 1)..].TrimEnd('\r');
         }
+        return Interpret(info);
+    }
+
+    private Dictionary<string, string> Interpret(Dictionary<string, string> info)
+    {
         info.TryGetValue("last_result", out var result);
         if (result == NotRunYet)
         {
@@ -262,6 +464,115 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
             info["last_result"] = $"{result} ({meaning})";
         return info;
     }
+
+    /// <summary>The PowerShell that reads the task in its folder and, for a bare name, in the root: one
+    /// "folder.key=value" or "root.key=value" line per value. Reads only.</summary>
+    internal string QueryScript()
+    {
+        var parts = new List<string> { "\n# winbackground: query" };
+        foreach (var (key, folder) in Places())
+        {
+            var which = WhichIn(folder);
+            parts.Add($$"""
+                $task = Get-ScheduledTask {{which}} -ErrorAction SilentlyContinue
+                if ($task) {
+                  $info = Get-ScheduledTaskInfo {{which}}
+                  "{{key}}.state=$($task.State)"
+                  "{{key}}.execute=$($task.Actions[0].Execute)"
+                  "{{key}}.arguments=$($task.Actions[0].Arguments)"
+                  "{{key}}.last_run=$($info.LastRunTime)"
+                  "{{key}}.last_result=$($info.LastTaskResult)"
+                  "{{key}}.next_run=$($info.NextRunTime)"
+                  "{{key}}.description=$(($task.Description -replace '[\r\n]+', ' '))"
+                }
+                """);
+        }
+        parts.Add("exit 0\n");
+        return string.Join("\n", parts);
+    }
+
+    private IEnumerable<(string Key, string Folder)> Places()
+    {
+        yield return ("folder", Folder);
+        if (OldPlace is { } root)
+            yield return ("root", root);
+    }
+
+    /// <summary>A task found by <see cref="QueryScript"/>.</summary>
+    private sealed record Found(string Folder, Dictionary<string, string> Values)
+    {
+        public string Exe => Values.GetValueOrDefault("execute", "");
+
+        public IReadOnlyDictionary<string, string> Status(Func<Dictionary<string, string>, Dictionary<string, string>> interpret, string note)
+        {
+            var info = new Dictionary<string, string>
+            {
+                ["state"] = Values.GetValueOrDefault("state", ""),
+                ["command"] = $"{Exe} {Values.GetValueOrDefault("arguments", "")}",
+                ["last_run"] = Values.GetValueOrDefault("last_run", ""),
+                ["last_result"] = Values.GetValueOrDefault("last_result", ""),
+                ["next_run"] = Values.GetValueOrDefault("next_run", ""),
+                ["description"] = Values.GetValueOrDefault("description", ""),
+                ["folder"] = Folder + note,
+            };
+            return interpret(info);
+        }
+    }
+
+    private (Found? InFolder, Found? InRoot) Find()
+    {
+        var done = RunScript(QueryScript());
+        if (done.ExitCode != 0)
+            throw new InvalidOperationException($"Couldn't read the task: {Clip(done)}");
+        var values = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        foreach (var raw in done.StandardOutput.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            var dot = line.IndexOf('.');
+            var eq = line.IndexOf('=');
+            if (dot <= 0 || eq < dot)
+                continue;
+            var key = line[..dot];
+            if (key is not ("folder" or "root"))
+                continue;
+            if (!values.TryGetValue(key, out var bag))
+                values[key] = bag = new Dictionary<string, string>(StringComparer.Ordinal);
+            bag[line[(dot + 1)..eq]] = line[(eq + 1)..];
+        }
+        return (values.TryGetValue("folder", out var f) ? new Found(Folder, f) : null,
+                values.TryGetValue("root", out var r) && OldPlace is { } root ? new Found(root, r) : null);
+    }
+
+    private TaskOwner OwnerOf(Found found) => TaskOwnership.Of(found.Exe, OwnerDirectory, FileExists);
+
+    private bool Mine(Found found) => AnyOwner || OwnerOf(found) == TaskOwner.ThisCopy;
+
+    private bool MayChange(Found found) => AnyOwner || OwnerOf(found) != TaskOwner.Another;
+
+    /// <summary>Which task Stop, Start and Restart act on: the folder's, else this copy's in the root, else none.</summary>
+    private string? Target()
+    {
+        var (inFolder, inRoot) = Find();
+        if (inFolder is not null)
+            return WhichIn(inFolder.Folder);
+        return inRoot is not null && Mine(inRoot) ? WhichIn(inRoot.Folder) : null;
+    }
+
+    private TaskOwnedElsewhereException Elsewhere(Found found, string what) => new(Leaf, found.Folder, found.Exe,
+        $"The task '{Leaf}' in {found.Folder} runs {found.Exe}, not this copy ({OwnerDirectory.TrimEnd('\\')}), so this copy {what}. " +
+        "Remove it in Task Scheduler if it's no longer wanted.");
+
+    /// <summary>True (and logged) when RIGHT_HAND_TASKS=off: nothing that changes a task runs.</summary>
+    private bool Refused(string what)
+    {
+        if (!TaskFolder.ChangesOff(Variables))
+            return false;
+        Log($"Tasks are off here ({TaskFolder.GuardVariable}=off), so '{Leaf}' was not {what}.");
+        return true;
+    }
+
+    private static HashSet<string> Lines(Completed done) =>
+        done.StandardOutput.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal);
 
     private static string Clip(Completed done)
     {
