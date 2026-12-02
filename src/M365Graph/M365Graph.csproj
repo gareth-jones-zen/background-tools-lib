@@ -7,4 +7,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="M365Graph.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- ISignInFailure and IDeliveryUnknown on the exceptions, and AtomicFile for the cache's replace. Cross-platform. -->
+    <ProjectReference Include="..\WinBackground.Portable\WinBackground.Portable.csproj" />
+  </ItemGroup>
 </Project>

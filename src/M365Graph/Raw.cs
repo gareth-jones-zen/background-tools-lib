@@ -44,8 +44,9 @@ public sealed record GraphRawResponse(HttpStatusCode Status, byte[] Body, string
 }
 
 /// <summary>A request that mustn't be repeated was sent, and the answer was a 5xx or never came (a timeout or a
-/// dropped connection), so it may or may not have been applied. It wasn't sent again: check, don't resend.</summary>
-public sealed class GraphDeliveryUnknownException : Exception
+/// dropped connection), so it may or may not have been applied. It wasn't sent again: check, don't resend. Never
+/// transient (<see cref="WinBackground.IDeliveryUnknown"/>), so WinBackground's Settle never retries it.</summary>
+public sealed class GraphDeliveryUnknownException : Exception, WinBackground.IDeliveryUnknown
 {
     /// <summary>No answer came back after sending.</summary>
     public GraphDeliveryUnknownException(string method, string url, Exception inner)

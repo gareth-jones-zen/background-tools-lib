@@ -31,6 +31,16 @@ internal sealed class FakeMsal : IMsalApp
         return Task.FromResult(Silent.Count > 0 ? Silent.Dequeue()() : null);
     }
 
+    /// <summary>How many times the cache was to be read again.</summary>
+    public int Reloads { get; private set; }
+
+    /// <summary>What the cache file is said to hold.</summary>
+    public string Cache { get; set; } = "";
+
+    public void Reload() => Reloads++;
+
+    public string DescribeCache() => Cache;
+
     public Task<AccessToken> InteractiveAsync(IReadOnlyList<string> scopes, string? loginHint, CancellationToken cancel)
     {
         InteractiveCalls.Add((scopes, loginHint));

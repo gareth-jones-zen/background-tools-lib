@@ -252,9 +252,11 @@ public class SignInTests
     public async Task Nothing_happening_ends_at_the_time_limit()
     {
         var browser = new FakeBrowser { OnNavigate = (b, session, _) => b.Show(session, new FakePage(FakeBrowser.PeopleFirst + "/loading", "Loading")) };
-        var error = await Assert.ThrowsAsync<SignInNeededException>(() =>
+        var error = await Assert.ThrowsAsync<SignInTimedOutException>(() =>
             Session.OpenAsync(NewSettings(), Options(browser, minutes: 0.01), Cancel));
         Assert.Equal("People First didn't finish signing in within 0.01 minutes. Run sign-in at a console.", error.Message);
+        Assert.Equal(TimeSpan.FromMinutes(0.01), error.Limit);
+        Assert.IsAssignableFrom<SignInNeededException>(error);
         AssertOnlyReadsAndClicks(browser);
     }
 
@@ -294,7 +296,44 @@ public class SignInTests
                 b.SendToken(session, "Basic not-a-bearer");
             },
         };
-        await Assert.ThrowsAsync<SignInNeededException>(() => Session.OpenAsync(NewSettings(), Options(browser, minutes: 0.005), Cancel));
+        await Assert.ThrowsAsync<SignInTimedOutException>(() => Session.OpenAsync(NewSettings(), Options(browser, minutes: 0.005), Cancel));
+    }
+
+    [Fact]
+    public void Just_after_waking_an_unattended_sign_in_gets_45_seconds()
+    {
+        var log = new List<string>();
+        Assert.Equal(0.75, Session.SignInMinutes(new SessionOptions { IsSettling = () => true, Log = log.Add }, headless: true));
+        Assert.Equal("people first: just after waking, so the sign-in gets 45 s (3 minutes otherwise)", Assert.Single(log));
+        Assert.Equal(3, Session.SignInMinutes(new SessionOptions { IsSettling = () => false }, headless: true));
+        Assert.Equal(3, Session.SignInMinutes(new SessionOptions { IsSettling = () => true }, headless: false));     // a person is there
+        Assert.Equal(0.5, Session.SignInMinutes(new SessionOptions { IsSettling = () => true, Minutes = 0.5 }, headless: true));
+        Assert.Equal(3, Session.SignInMinutes(new SessionOptions { IsSettling = () => true, SettlingWait = TimeSpan.Zero }, headless: true));
+    }
+
+    [Fact]
+    public async Task A_settling_sign_in_that_does_not_finish_says_seconds()
+    {
+        var browser = new FakeBrowser { OnNavigate = (b, session, _) => b.Show(session, new FakePage(FakeBrowser.PeopleFirst + "/loading", "Loading")) };
+        var options = new SessionOptions
+        {
+            Tick = TimeSpan.FromMilliseconds(20),
+            TransportFactory = (_, _) => browser,
+            IsSettling = () => true,
+            SettlingWait = TimeSpan.FromSeconds(1),
+        };
+        var error = await Assert.ThrowsAsync<SignInTimedOutException>(() => Session.OpenAsync(NewSettings(), options, Cancel));
+        Assert.Equal("People First didn't finish signing in within 1 seconds. Run sign-in at a console.", error.Message);
+    }
+
+    [Fact]
+    public void Sign_in_failures_are_transient_and_a_write_that_may_have_gone_never_is()
+    {
+        Assert.Equal(WinBackground.TransientKind.SignIn, WinBackground.Transient.Kind(new SignInNeededException("wants MFA")));
+        Assert.Equal(WinBackground.TransientKind.SignIn, WinBackground.Transient.Kind(new SignInTimedOutException("3 minutes", TimeSpan.FromMinutes(3))));
+        Assert.False(WinBackground.Transient.Is(new PeopleFirstDeliveryUnknownException("POST", new HttpRequestException(HttpRequestError.ConnectionError, "reset"))));
+        Assert.Equal(WinBackground.TransientKind.NotReady, WinBackground.Transient.Kind(
+            new PeopleFirstException("Couldn't start Edge for People First", new EdgeDevTools.EdgeLaunchException("Edge didn't answer after starting"))));
     }
 
     [Fact]

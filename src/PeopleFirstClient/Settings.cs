@@ -24,7 +24,7 @@ public class PeopleFirstException : Exception
 /// <summary>A write that may have reached People First failed before its answer was read: a timeout, a dropped
 /// connection, a 5xx, or a reply that couldn't be read. <b>It may or may not have happened, and it isn't resent</b>:
 /// read back to see.</summary>
-public sealed class PeopleFirstDeliveryUnknownException : PeopleFirstException
+public sealed class PeopleFirstDeliveryUnknownException : PeopleFirstException, WinBackground.IDeliveryUnknown
 {
     public PeopleFirstDeliveryUnknownException(string message) : base(message)
     {
@@ -36,12 +36,28 @@ public sealed class PeopleFirstDeliveryUnknownException : PeopleFirstException
 }
 
 /// <summary>The sign-in needs a person: a password, MFA, Windows Hello, no remembered account, or it didn't finish
-/// in time. The message ends with <see cref="Settings.SignInHint"/>, so each tool can say how its users sign in.</summary>
-public sealed class SignInNeededException : PeopleFirstException
+/// in time (<see cref="SignInTimedOutException"/>). The message ends with <see cref="Settings.SignInHint"/>, so each
+/// tool can say how its users sign in. A sign-in failure (<see cref="WinBackground.ISignInFailure"/>), so WinBackground's
+/// Settle holds it just after waking. Not sealed since Dec 2026, for SignInTimedOutException.</summary>
+public class SignInNeededException : PeopleFirstException, WinBackground.ISignInFailure
 {
     public SignInNeededException(string message) : base(message)
     {
     }
+}
+
+/// <summary>The sign-in didn't finish within its time (3 minutes; 45 seconds just after waking), as opposed to
+/// stopping at a page that wants a person. A SignInNeededException, so every catch of that still catches it; its own
+/// type lets a log or a test tell a timeout from "wants a password or MFA".</summary>
+public sealed class SignInTimedOutException : SignInNeededException
+{
+    public SignInTimedOutException(string message, TimeSpan limit) : base(message)
+    {
+        Limit = limit;
+    }
+
+    /// <summary>How long the sign-in had.</summary>
+    public TimeSpan Limit { get; }
 }
 
 /// <summary>Where People First is, and how to sign in to it. As Python's <c>Settings</c>: the url loses trailing

@@ -4,8 +4,9 @@ using System.Text.Json;
 
 namespace EdgeDevTools;
 
-/// <summary>Edge couldn't be started, or closed before it answered: usually another Edge has the profile open.</summary>
-public sealed class EdgeLaunchException : Exception
+/// <summary>Edge couldn't be started, or closed before it answered: usually another Edge has the profile open.
+/// Transient (<see cref="WinBackground.ITransientFailure"/>): just after waking it usually works a minute later.</summary>
+public sealed class EdgeLaunchException : Exception, WinBackground.ITransientFailure
 {
     public EdgeLaunchException(string message) : base(message)
     {
@@ -37,6 +38,21 @@ public sealed class EdgeLaunchOptions
 
     /// <summary>How long Edge has to answer its first command.</summary>
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a launch waits for another Edge to let go of the profile (another tool's run, or an Edge
+    /// still closing) before giving up with EdgeLaunchException, as it did at once before Dec 2026. Zero doesn't
+    /// wait.</summary>
+    public TimeSpan ProfileWait { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>How often the profile is looked at while waiting for it.</summary>
+    public TimeSpan ProfilePoll { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Progress lines from the launch ("the profile is in use; waiting up to 2 minutes"). Also the browser's
+    /// <see cref="EdgeBrowser.Log"/> until one is set.</summary>
+    public Action<string>? Log { get; init; }
+
+    /// <summary>For tests: whether the profile is open; <see cref="EdgeProfile.IsOpen"/> when null.</summary>
+    internal Func<string, bool>? IsProfileOpen { get; init; }
 }
 
 /// <summary>A page, frame or worker the browser has attached to, with its own DevTools session.</summary>
@@ -115,12 +131,20 @@ public sealed class EdgeBrowser : IAsyncDisposable
     private readonly ConcurrentDictionary<string, string> requestUrls = new();
     private readonly ConcurrentDictionary<string, Dictionary<string, string>> requestHeaders = new();
     private readonly SemaphoreSlim closing = new(1, 1);
+    private readonly string? profile;
+    private readonly Func<string, bool> isProfileOpen;
     private bool closed;
 
-    private EdgeBrowser(CdpConnection cdp)
+    private EdgeBrowser(CdpConnection cdp, string? profile = null, Func<string, bool>? isProfileOpen = null)
     {
         this.cdp = cdp;
+        this.profile = profile;
+        this.isProfileOpen = isProfileOpen ?? EdgeProfile.IsOpen;
     }
+
+    /// <summary>How long <see cref="CloseAsync"/> waits, after Edge has exited or been ended, for the profile to be
+    /// free (Edge's lockfile gone), so the next tool can really open it.</summary>
+    public static readonly TimeSpan ProfileReleaseWait = TimeSpan.FromSeconds(20);
 
     /// <summary>The connection, for commands this class has no method for.</summary>
     public CdpConnection Connection => cdp;
@@ -177,13 +201,16 @@ public sealed class EdgeBrowser : IAsyncDisposable
         return arguments;
     }
 
-    /// <summary>Start Edge on the profile and attach to it. Throws EdgeLaunchException if Edge can't start or
-    /// closes straight away (another Edge has the profile).</summary>
+    /// <summary>Start Edge on the profile and attach to it. If another Edge has the profile open, waits up to
+    /// <see cref="EdgeLaunchOptions.ProfileWait"/> (2 minutes) for it to let go. Throws EdgeLaunchException if Edge
+    /// can't start, closes straight away, or the profile is still in use after the wait.</summary>
     public static async Task<EdgeBrowser> LaunchAsync(EdgeLaunchOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrEmpty(options.UserDataDir);
         var arguments = Arguments(options);
+        var isOpen = options.IsProfileOpen ?? EdgeProfile.IsOpen;
+        await WaitForProfileAsync(options, isOpen, cancellationToken).ConfigureAwait(false);
         ICdpTransport transport;
         if (options.TransportFactory is { } factory)
         {
@@ -192,8 +219,6 @@ public sealed class EdgeBrowser : IAsyncDisposable
         else
         {
             Directory.CreateDirectory(options.UserDataDir);
-            if (EdgeProfile.IsOpen(options.UserDataDir))
-                throw new EdgeLaunchException("The Edge profile is already open in another Edge (another run may be using it).");
             var executable = options.ExecutablePath ?? FindExecutable();
             try
             {
@@ -204,7 +229,7 @@ public sealed class EdgeBrowser : IAsyncDisposable
                 throw new EdgeLaunchException(e.Message, e);
             }
         }
-        var browser = new EdgeBrowser(new CdpConnection(transport));
+        var browser = new EdgeBrowser(new CdpConnection(transport), options.UserDataDir, isOpen) { Log = options.Log };
         try
         {
             await browser.StartAsync(options.StartTimeout, cancellationToken).ConfigureAwait(false);
@@ -216,6 +241,38 @@ public sealed class EdgeBrowser : IAsyncDisposable
             throw;
         }
     }
+
+    /// <summary>Until the profile is free: at once if it is; else a line in the log, then a look every ProfilePoll
+    /// until ProfileWait has passed, and EdgeLaunchException as before if it's still open. Before Dec 2026 an open
+    /// profile threw at once, so a tool starting 19 seconds after another's Edge was ended gave up for the day.</summary>
+    private static async Task WaitForProfileAsync(EdgeLaunchOptions options, Func<string, bool> isOpen, CancellationToken cancellationToken)
+    {
+        if (!isOpen(options.UserDataDir))
+            return;
+        var wait = options.ProfileWait;
+        if (wait > TimeSpan.Zero)
+        {
+            options.Log?.Invoke($"edge: the profile is in use; waiting up to {Words(wait)}");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.Elapsed < wait)
+            {
+                var poll = options.ProfilePoll > TimeSpan.Zero ? options.ProfilePoll : TimeSpan.FromSeconds(2);
+                await Task.Delay(poll < wait - clock.Elapsed ? poll : wait - clock.Elapsed, cancellationToken).ConfigureAwait(false);
+                if (!isOpen(options.UserDataDir))
+                {
+                    options.Log?.Invoke($"edge: the profile is free after {clock.Elapsed.TotalSeconds:0} s");
+                    return;
+                }
+            }
+        }
+        throw new EdgeLaunchException(wait > TimeSpan.Zero
+            ? $"The Edge profile is already open in another Edge (another run may be using it), still after {Words(wait)}."
+            : "The Edge profile is already open in another Edge (another run may be using it).");
+    }
+
+    private static string Words(TimeSpan span) => span.TotalSeconds < 120
+        ? $"{span.TotalSeconds:0} seconds"
+        : $"{span.TotalMinutes:0.#} minutes";
 
     private async Task StartAsync(TimeSpan startTimeout, CancellationToken cancellationToken)
     {
@@ -404,7 +461,9 @@ public sealed class EdgeBrowser : IAsyncDisposable
     }
 
     /// <summary>Ask Edge to close, wait up to 15 seconds for it to exit, and end it (and everything it started)
-    /// if it hasn't. Safe to call more than once.</summary>
+    /// if it hasn't; then wait up to <see cref="ProfileReleaseWait"/> (20 seconds) for the profile to be free, so a
+    /// tool's lock on the profile is released only when the next tool can really open it. Safe to call more than
+    /// once.</summary>
     public async Task CloseAsync()
     {
         await closing.WaitAsync().ConfigureAwait(false);
@@ -431,10 +490,36 @@ public sealed class EdgeBrowser : IAsyncDisposable
                 cdp.Transport.WaitForExit(TimeSpan.FromSeconds(10));
             }
             await cdp.DisposeAsync().ConfigureAwait(false);
+            await WaitForReleaseAsync().ConfigureAwait(false);
         }
         finally
         {
             closing.Release();
+        }
+    }
+
+    /// <summary>After Edge has gone: until its lockfile is free, up to ProfileReleaseWait. Edge's child processes can
+    /// hold the profile for some seconds after the browser process has exited or been ended.</summary>
+    private async Task WaitForReleaseAsync()
+    {
+        if (profile is null)
+            return;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            while (isProfileOpen(profile))
+            {
+                if (clock.Elapsed >= ProfileReleaseWait)
+                {
+                    Log?.Invoke($"edge: the profile was still in use {ProfileReleaseWait.TotalSeconds:0} s after Edge closed");
+                    return;
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // a profile path that can't be looked at: nothing to wait for
         }
     }
 

@@ -15,6 +15,15 @@ internal interface IMsalApp
 
     /// <summary>A browser sign-in.</summary>
     Task<AccessToken> InteractiveAsync(IReadOnlyList<string> scopes, string? loginHint, CancellationToken cancel);
+
+    /// <summary>Read the cache file again on the next use, whatever was read before: for a second look when it
+    /// seemed to hold no account (another program may have been rewriting it).</summary>
+    void Reload()
+    {
+    }
+
+    /// <summary>What the cache file holds, for a log line (never a token); "" when there's no file to describe.</summary>
+    string DescribeCache() => "";
 }
 
 /// <summary>A silent token request Microsoft refused: MSAL's error code, its classification ("ConsentRequired",
@@ -68,6 +77,10 @@ internal sealed class MsalApp : IMsalApp
         }
     }
 
+    public void Reload() => binding.Reload();
+
+    public string DescribeCache() => TokenCacheFile.Describe(binding.Path);
+
     public async Task<AccessToken> InteractiveAsync(IReadOnlyList<string> scopes, string? loginHint, CancellationToken cancel)
     {
         var builder = app.AcquireTokenInteractive(scopes).WithUseEmbeddedWebView(false);
@@ -87,11 +100,22 @@ internal sealed class MsalApp : IMsalApp
 ///
 /// Python loads the file once per process and writes the whole cache back whenever it changed. This does the same,
 /// with one difference: before each use it reloads the file if another program has replaced it since, so a
-/// long-running .NET watcher picks up a refresh a Python tool made rather than writing back its older view.</summary>
-internal sealed class CacheBinding(string path)
+/// long-running .NET watcher picks up a refresh a Python tool made rather than writing back its older view.
+///
+/// A file that was there and has gone is waited for (up to 5 seconds), as a replace in flight, rather than read as
+/// no sign-in (Dec 2026).</summary>
+internal sealed class CacheBinding(string path, Action<TimeSpan>? sleep = null)
 {
+    /// <summary>How long a cache file that has vanished is waited for.</summary>
+    internal static readonly TimeSpan VanishedWait = TimeSpan.FromSeconds(5);
+
     private (DateTime Written, long Length)? seen;
     private bool pending;   // a change not yet on disk because Windows held the file: written on the next change
+
+    public string Path => path;
+
+    /// <summary>Read the file again on the next use.</summary>
+    public void Reload() => seen = null;
 
     public void Bind(ITokenCache cache)
     {
@@ -99,15 +123,35 @@ internal sealed class CacheBinding(string path)
         cache.SetAfterAccess(AfterAccess);
     }
 
-    private void BeforeAccess(TokenCacheNotificationArgs args)
+    private void BeforeAccess(TokenCacheNotificationArgs args) => Load(args.TokenCache);
+
+    /// <summary>The file into MSAL's cache, if it has changed since it was last seen.</summary>
+    internal void Load(ITokenCacheSerializer cache)
     {
         var now = Stamp();
+        if (now is null && seen is not null)
+            now = WaitForReturn();
         if (now is null || now == seen)
             return;
         var data = TokenCacheFile.Read(path);
         seen = now;
         if (data is not null)
-            args.TokenCache.DeserializeMsalV3(data, shouldClearExistingCache: !pending);
+            cache.DeserializeMsalV3(data, shouldClearExistingCache: !pending);
+    }
+
+    /// <summary>A file that was there and has gone: most likely mid-replace. Look again every quarter second for up to
+    /// VanishedWait; null if it doesn't come back (what MSAL has in memory is kept, as before).</summary>
+    private (DateTime, long)? WaitForReturn()
+    {
+        var wait = sleep ?? Thread.Sleep;
+        var step = TimeSpan.FromMilliseconds(250);
+        for (var waited = TimeSpan.Zero; waited < VanishedWait; waited += step)
+        {
+            wait(step);
+            if (Stamp() is { } back)
+                return back;
+        }
+        return null;
     }
 
     private void AfterAccess(TokenCacheNotificationArgs args)

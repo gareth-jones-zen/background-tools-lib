@@ -8,8 +8,9 @@ namespace M365Graph;
 /// sign-in switched off). The message says how to sign in again; a tool can notify someone with it.
 /// <see cref="Problem"/> says which kind of problem it is, when Microsoft said (not consented, needs an admin, the
 /// sign-in expired): <see cref="PermissionProblems.Classify"/> or <see cref="GraphClient.ExplainAsync"/> turn it into
-/// a message naming the permission and the fix.</summary>
-public sealed class SignInNeededException : Exception
+/// a message naming the permission and the fix. A sign-in failure (<see cref="WinBackground.ISignInFailure"/>), so
+/// WinBackground's Settle holds it just after waking.</summary>
+public sealed class SignInNeededException : Exception, WinBackground.ISignInFailure
 {
     public SignInNeededException(string message, Exception? inner = null)
         : base(message, inner)

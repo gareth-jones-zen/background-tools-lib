@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PyCompat\PyCompat.csproj" />
+    <!-- ITransientFailure on EdgeLaunchException, so a launch just after waking is retried quietly (Settle). -->
+    <ProjectReference Include="..\WinBackground.Portable\WinBackground.Portable.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="EdgeDevTools.Tests" />

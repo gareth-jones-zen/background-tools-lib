@@ -9,8 +9,17 @@ public sealed class SessionOptions
     public Action<string>? Log { get; init; }
 
     /// <summary>How long the sign-in may take, in minutes: 3 for a session (Python's SIGN_IN_MINUTES), 5 for a
-    /// sign-in window, when null.</summary>
+    /// sign-in window, when null. A session just after waking gets <see cref="SettlingWait"/> instead.</summary>
     public double? Minutes { get; init; }
+
+    /// <summary>How long an unattended session's sign-in may take while the machine is settling (just after a wake or
+    /// logon: WinBackground's <c>Settling</c>), when <see cref="Minutes"/> isn't given: 45 seconds, so a sign-in that
+    /// would never finish doesn't use up the settling window in one try, and Settle can try again. Outside the window
+    /// it's 3 minutes, as before.</summary>
+    public TimeSpan SettlingWait { get; init; } = TimeSpan.FromSeconds(45);
+
+    /// <summary>For tests: whether the machine is settling now; WinBackground's Settling.Default.Within() when null.</summary>
+    internal Func<bool>? IsSettling { get; init; }
 
     /// <summary>How long to wait for another tool to finish with the profile, in seconds (Python's LOCK_WAIT).</summary>
     public double LockWaitSeconds { get; init; } = ProfileLock.DefaultWaitSeconds;
@@ -57,9 +66,33 @@ public static class Session
 
     internal static async Task<Api> OpenAsync(Settings settings, SessionOptions options, bool headless, CancellationToken cancellationToken)
     {
+        var minutes = SignInMinutes(options, headless);
         var authorization = await WithProfileAsync(settings, options,
-            () => SsoSignIn.RunAsync(settings, options, headless, options.Minutes ?? 3, cancellationToken), cancellationToken).ConfigureAwait(false);
+            () => SsoSignIn.RunAsync(settings, options, headless, minutes, cancellationToken), cancellationToken).ConfigureAwait(false);
         return new Api(settings, authorization, options.Http);
+    }
+
+    /// <summary>The sign-in's time: Minutes when given; else, unattended and just after a wake or logon, SettlingWait
+    /// (45 seconds); else 3 minutes.</summary>
+    internal static double SignInMinutes(SessionOptions options, bool headless)
+    {
+        if (options.Minutes is { } given)
+            return given;
+        if (!headless || options.SettlingWait <= TimeSpan.Zero)
+            return 3;
+        bool settling;
+        try
+        {
+            settling = options.IsSettling?.Invoke() ?? WinBackground.Settling.Default.Within(log: options.Log);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            settling = false;
+        }
+        if (!settling)
+            return 3;
+        options.Log?.Invoke($"people first: just after waking, so the sign-in gets {options.SettlingWait.TotalSeconds:0} s (3 minutes otherwise)");
+        return options.SettlingWait.TotalMinutes;
     }
 
     internal static async Task<T> WithProfileAsync<T>(Settings settings, SessionOptions options, Func<Task<T>> run,
@@ -117,6 +150,7 @@ internal static class SsoSignIn
                 UserDataDir = settings.EdgeProfile!,
                 Headless = headless,
                 TransportFactory = options.TransportFactory,
+                Log = log,
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is EdgeLaunchException or FileNotFoundException or IOException or UnauthorizedAccessException)
@@ -208,6 +242,9 @@ internal static class SsoSignIn
         }
         if (token.IsCompleted)
             return await token.ConfigureAwait(false);
-        throw new SignInNeededException($"People First didn't finish signing in within {minutes:0.##} minutes. {settings.SignInHint}");
+        var within = minutes < 1 && Math.Abs(minutes * 60 - Math.Round(minutes * 60)) < 1e-9
+            ? $"{minutes * 60:0} seconds"
+            : $"{minutes:0.##} minutes";
+        throw new SignInTimedOutException($"People First didn't finish signing in within {within}. {settings.SignInHint}", limit);
     }
 }

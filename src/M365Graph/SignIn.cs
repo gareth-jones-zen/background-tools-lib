@@ -62,6 +62,17 @@ internal sealed class SignIn
                 token = null;
                 refused = error;
             }
+            if (token is null && refused is null && !mayAsk)
+            {
+                try
+                {
+                    token = await LookAgainAsync(wanted, log, cancel).ConfigureAwait(false);
+                }
+                catch (SilentRefusedException error)
+                {
+                    refused = error;
+                }
+            }
             if (token is null)
             {
                 if (!mayAsk)
@@ -98,6 +109,46 @@ internal sealed class SignIn
             ? $"The sign-in has expired ({problem.Code})."
             : $"{names} {(wanted.Count == 1 ? "isn't" : "aren't")} consented for this sign-in ({problem.Code}).";
         return new SignInNeededException($"{what} {options.SignInHint}", problem, refused);
+    }
+
+    /// <summary>The waits before each second look at a cache with no account: 2 seconds, then 5.</summary>
+    internal static readonly TimeSpan[] LookAgainWaits = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)];
+
+    /// <summary>No account in the cache and nobody to sign in: before saying so, read the file again after 2 and then
+    /// 5 seconds, in case another program was rewriting it (30 Nov 2026: a watcher notified "no cached sign-in" while
+    /// another tool was signing in, and its next run was fine). Each look is logged with what the file held, so the
+    /// next one is diagnosed, not guessed. Null if there's still no account.</summary>
+    private async Task<AccessToken?> LookAgainAsync(IReadOnlyList<string> scopes, Action<string> log, CancellationToken cancel)
+    {
+        var waited = TimeSpan.Zero;
+        foreach (var wait in LookAgainWaits)
+        {
+            log($"sign-in: no account in the token cache{Found()}; reading it again in {wait.TotalSeconds:0} s");
+            await delay(wait, cancel).ConfigureAwait(false);
+            waited += wait;
+            app.Value.Reload();
+            if (await SilentlyAsync(scopes, log, cancel).ConfigureAwait(false) is { } token)
+            {
+                log($"sign-in: found the account on reading the token cache again, after {waited.TotalSeconds:0} s");
+                return token;
+            }
+        }
+        log($"sign-in: still no account in the token cache after {waited.TotalSeconds:0} s{Found()}");
+        return null;
+
+        string Found()
+        {
+            string what;
+            try
+            {
+                what = app.Value.DescribeCache();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                what = $"unreadable ({error.GetType().Name})";
+            }
+            return what.Length > 0 ? $" ({what})" : "";
+        }
     }
 
     /// <summary>Silent acquisition, retried on a dropped connection. MSAL refreshes over HTTP, and the odd connection
