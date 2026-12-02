@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The parts of WinBackground with nothing Windows-only in them, so a cross-platform library (M365Graph) can use
+       them too: the failure markers and Transient.Is (which failures are worth retrying just after waking),
+       AtomicFile.Replace (a replace that retries and names the file) and FailureText. Namespace WinBackground, so a
+       tool's "using WinBackground;" finds them. WinBackground references this, so tools get it with no change. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="WinBackground.Tests" />
+  </ItemGroup>
+</Project>

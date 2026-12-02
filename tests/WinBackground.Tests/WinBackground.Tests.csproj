@@ -3,6 +3,9 @@
     <TargetFramework>net11.0-windows</TargetFramework>
     <IsTestProject>true</IsTestProject>
     <OutputType>Exe</OutputType>
+    <!-- xUnit1051 asks for the test's token on every call that takes one; Settle's tests run on a fake clock whose
+         waits are instant, and one of them passes its own cancelled token. -->
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.3" />

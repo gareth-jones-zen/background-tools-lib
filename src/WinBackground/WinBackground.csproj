@@ -11,5 +11,7 @@
   <ItemGroup>
     <!-- Python's str.lower() for Locks.Key, so a lock name is the same as win_background's. -->
     <ProjectReference Include="..\PyCompat\PyCompat.csproj" />
+    <!-- The failure markers, Transient, AtomicFile and FailureText: no Windows in them, so M365Graph can use them too. -->
+    <ProjectReference Include="..\WinBackground.Portable\WinBackground.Portable.csproj" />
   </ItemGroup>
 </Project>

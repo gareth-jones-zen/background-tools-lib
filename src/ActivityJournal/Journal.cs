@@ -215,7 +215,7 @@ public sealed class Journal
         try
         {
             File.WriteAllText(temp, string.Concat(kept.Select(l => l + "\n")), new UTF8Encoding(false));
-            Retry(() => File.Move(temp, Path, overwrite: true));
+            AtomicFile.Replace(temp, Path, "the activity journal");   // retried, and named if it still fails (Dec 2026)
             return lines.Count - kept.Count;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

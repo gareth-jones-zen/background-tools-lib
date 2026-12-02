@@ -283,7 +283,7 @@ public sealed class QueueFile
         PyStr.WriteText(temp, PyJson.Dump(data, indent: 2, ensureAscii: false));
         try
         {
-            Retry(() => File.Move(temp, Path, overwrite: true));
+            AtomicFile.Replace(temp, Path, "the review queue");   // retried, and named if it still fails (Dec 2026)
         }
         catch
         {

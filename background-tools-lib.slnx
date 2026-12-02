@@ -15,6 +15,7 @@
     <Project Path="src/RepoCommit/RepoCommit.csproj" />
     <Project Path="src/ReviewQueue/ReviewQueue.csproj" />
     <Project Path="src/WinBackground/WinBackground.csproj" />
+    <Project Path="src/WinBackground.Portable/WinBackground.Portable.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ActivityJournal.Tests/ActivityJournal.Tests.csproj" />

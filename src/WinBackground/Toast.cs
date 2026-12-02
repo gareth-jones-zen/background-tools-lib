@@ -25,9 +25,11 @@ public static class Toast
     }
 
     /// <summary>Show a notification: a title and up to 600 characters of text. Best effort, always: it never
-    /// throws, because a failed notification must never stop the run it's reporting on.</summary>
+    /// throws, because a failed notification must never stop the run it's reporting on. Each one is recorded first,
+    /// one line in <see cref="NotificationRecord.DefaultPath"/> (when, the exe's name, the title).</summary>
     public static void Notify(string title, IEnumerable<string> lines)
     {
+        NotificationRecord.TryAppend(NotificationRecord.DefaultPath, NotificationRecord.ToolName, title);
         try
         {
             Shell.PowerShell(Script(title, lines), 30);

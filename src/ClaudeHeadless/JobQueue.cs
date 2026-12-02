@@ -75,7 +75,16 @@ public sealed class JobQueue
         Directory.CreateDirectory(Home);
         var temp = $"{path}.{Environment.ProcessId}.tmp";
         File.WriteAllText(temp, PyStr.WindowsNewlines(PyJson.Dump(data, 2)), new UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
+        try
+        {
+            // Retried while another program has it open for a moment, and named if it still can't be (Dec 2026).
+            AtomicFile.Replace(temp, path, "claude-headless's job queue");
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     private JsonObject ReadQueue()
