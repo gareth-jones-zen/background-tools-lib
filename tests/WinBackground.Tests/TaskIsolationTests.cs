@@ -125,7 +125,8 @@ public class TaskDecisionTests
             return new Completed(Exit, Output, Exit == 0 ? "" : "refused");
         }
 
-        public List<string> Kinds() => Scripts.Select(s => s.Split('\n').First(l => l.StartsWith("# winbackground: ", StringComparison.Ordinal))[17..]).ToList();
+        // A raw string literal keeps the source file's line endings: CRLF in a checkout with autocrlf (CI's).
+        public List<string> Kinds() => Scripts.Select(s => s.Split('\n').First(l => l.StartsWith("# winbackground: ", StringComparison.Ordinal))[17..].TrimEnd('\r')).ToList();
     }
 
     private static ScheduledTask Task(Runner runner, List<string>? log = null, string? guard = null, bool anyOwner = false) =>
