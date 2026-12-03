@@ -60,6 +60,11 @@ internal static class AotSmoke
         {
             Environment.SetEnvironmentVariable(TaskFolder.GuardVariable, guard);
         }
+        // Dec 2026: one exception type for a refused change, and its one-line report.
+        var report = new StringWriter();
+        Check(TaskChangeException.Report(new TaskOwnedElsewhereException("x", @"\", @"C:\y\y.exe", "Not this copy's.", "run-queue"), report) == 1
+              && report.ToString().Trim() == "Not this copy's."
+              && TaskChangeException.Line(new TaskChangeException("Busy", retry: true)) == "Busy. Run `autostart on` again in a minute.", "TaskChangeException");
 
         var graph = new GraphClient(new GraphClientOptions { Log = _ => { } }, new Fake(),
             token: (_, _) => Task.FromResult("t"), delay: (_, _) => Task.CompletedTask);
@@ -132,10 +137,11 @@ internal static class AotSmoke
                  == "## Slide 1: Smoke\n\nHello\n\n![Slide 1, picture 1](d-assets/slide-01-1.png)\n", "Decks");
 
         // Frontmatter: a value written, a broken header checked and repaired, and read back.
-        var broken = "---\nsource: a \"FW: b\", received c\nnote: 'it''s'\n---\nbody\n";
+        var broken = "---\nsource: a \"FW: b\", received c\nnote: 'it''s'\nstatus: 'built GJ's request' # kept\n---\nbody\n";
         var repaired = Frontmatter.Repair(broken);
         Check(Frontmatter.Line("status", "On the list: No.3") == "status: 'On the list: No.3'"
-              && Frontmatter.Check(broken).Single().Line == 2 && repaired.Left.Count == 0
+              && Frontmatter.Check(broken).First().Line == 2 && repaired.Left.Count == 0
+              && repaired.Text.Contains("status: 'built GJ''s request' # kept\n", StringComparison.Ordinal)
               && Frontmatter.Read(repaired.Text).Get("source") == "a \"FW: b\", received c"
               && Frontmatter.Read(repaired.Text).Get("note") == "it's", "Frontmatter");
 

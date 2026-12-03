@@ -214,8 +214,53 @@ public class TaskDecisionTests
     public void Enable_reports_task_schedulers_refusal()
     {
         var runner = new Runner { Exit = 1 };
-        var error = Assert.Throws<InvalidOperationException>(() => Task(runner).Enable(Mine, ["watch"], @"C:\x"));
+        var error = Assert.Throws<TaskChangeException>(() => Task(runner).Enable(Mine, ["watch"], @"C:\x"));
         Assert.Contains("refused", error.Message);
+        Assert.True(error.Retry);
+    }
+
+    [Fact]
+    public void A_refusal_is_one_line_without_powershells_position()
+    {
+        var stderr = "Register-ScheduledTask : Access is denied.\r\n(0x80070005)\r\nAt line:12 char:3\r\n+   Register-ScheduledTask -TaskName 'x' ...\r\n" +
+                     "+   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : PermissionDenied\r\n";
+        var refusing = new ScheduledTask("tool watch", "Tool")
+        {
+            RunScript = s => s.Contains("# winbackground: query", StringComparison.Ordinal) ? new Completed(0, "", "") : new Completed(1, "", stderr),
+            Variables = _ => null,
+            UserName = "Test User",
+            OwnerDirectory = Own,
+            Log = _ => { },
+        };
+        var error = Assert.Throws<TaskChangeException>(() => refusing.Enable(Mine, ["watch"], @"C:\x"));
+        Assert.Equal("Couldn't create the task: Register-ScheduledTask : Access is denied. (0x80070005)", error.Message);
+    }
+
+    [Fact]
+    public void Every_refusal_is_a_task_change_exception_and_only_ownership_is_not_worth_a_retry()
+    {
+        var runner = new Runner { InFolder = (Theirs, "Running") };
+        TaskChangeException error = Assert.Throws<TaskOwnedElsewhereException>(() => Task(runner).Enable(Mine, ["watch"], @"C:\x"));
+        Assert.False(error.Retry);
+        Assert.IsAssignableFrom<InvalidOperationException>(error);   // a catch written before Dec 2026 still catches it
+        Assert.Equal("--config c.toml watch", ((TaskOwnedElsewhereException)error).Arguments);
+
+        runner = new Runner { InFolder = (Mine, "Running"), Exit = 1 };
+        foreach (var change in new Func<object>[] { () => Task(runner).Stop(), () => Task(runner).Start(), () => Task(runner).Restart(), () => Task(runner).Disable() })
+            Assert.True(Assert.Throws<TaskChangeException>(change).Retry);
+    }
+
+    [Fact]
+    public void Report_prints_one_line_and_says_when_to_try_again()
+    {
+        var err = new StringWriter();
+        Assert.Equal(1, TaskChangeException.Report(new TaskChangeException("Couldn't create the task: Access is denied", retry: true), err));
+        Assert.Equal("Couldn't create the task: Access is denied. Run `autostart on` again in a minute." + Environment.NewLine, err.ToString());
+        Assert.Equal("Couldn't remove the task: busy. Run `check-shares autostart off` again in a minute.",
+            TaskChangeException.Line(new TaskChangeException("Couldn't remove the task: busy.", retry: true), "check-shares autostart off"));
+        var owned = new TaskOwnedElsewhereException("t", @"\", @"C:\Other\t.exe", "The task 't' runs C:\\Other\\t.exe, not this copy.");
+        Assert.Equal("The task 't' runs C:\\Other\\t.exe, not this copy.", TaskChangeException.Line(owned));
+        Assert.Equal("", owned.Arguments);
     }
 
     [Fact]
@@ -346,7 +391,7 @@ public class TaskScriptTests
         function New-ScheduledTaskTrigger { 'trigger' }
         function New-ScheduledTaskSettingsSet { [pscustomobject]@{ Disable = [bool]($args -contains '-Disable') } }
         function New-ScheduledTaskPrincipal { 'principal' }
-        function Get-CimInstance { if ($global:AliveArgs) { [pscustomobject]@{ ProcessId = -1; CommandLine = "x.exe $global:AliveArgs" } } }
+        function Get-CimInstance { $global:Processes }
         function Get-Date { $global:Clock = $global:Clock.AddSeconds(10); $global:Clock }
         function Start-Sleep { }
         function New-Object { param([string]$ComObject)
@@ -367,19 +412,27 @@ public class TaskScriptTests
     {
         public List<string> Setup { get; } = [];
         public List<string> Fail { get; } = [];
-        public string? AliveArgs;
+
+        /// <summary>The processes Get-CimInstance Win32_Process lists: id, name and command line.</summary>
+        public List<(int Id, string Name, string CommandLine)> Processes { get; } = [];
+
+        /// <summary>One process, x.exe (pid -1), still running the task's arguments however long the wait.</summary>
+        public string? AliveArgs { init => Processes.Add((-1, "x.exe", $"x.exe {value}")); }
+
         public List<string> Calls { get; } = [];
         public Dictionary<string, string> State { get; } = [];
         public string LastOutput = "", LastError = "";
 
-        public void Add(string path, string exe, string state, bool enabled) =>
-            Setup.Add($"Add-Fake {Shell.Quote(path)} 'tool watch' {Shell.Quote(exe)} '--config c.toml watch' '{state}' ${enabled.ToString().ToLowerInvariant()}");
+        public void Add(string path, string exe, string state, bool enabled, string arguments = "--config c.toml watch") =>
+            Setup.Add($"Add-Fake {Shell.Quote(path)} 'tool watch' {Shell.Quote(exe)} {Shell.Quote(arguments)} '{state}' ${enabled.ToString().ToLowerInvariant()}");
 
         public Completed Run(string script)
         {
+            var processes = Processes.Select(p =>
+                $"[pscustomobject]@{{ ProcessId = {p.Id}; Name = {Shell.Quote(p.Name)}; CommandLine = {Shell.Quote(p.CommandLine)} }}");
             var full = Prelude +
                        $"$global:Fail = @({string.Join(", ", Fail.Select(Shell.Quote))})\n" +
-                       $"$global:AliveArgs = {(AliveArgs is null ? "$null" : Shell.Quote(AliveArgs))}\n" +
+                       $"$global:Processes = @({string.Join(", ", processes)})\n" +
                        string.Join("\n", Setup) +
                        "\ntry {\n" + script + "\n} finally { foreach ($k in @($global:Tasks.Keys)) { $t = $global:Tasks[$k]; [Console]::Out.WriteLine(\"STATE $k|$($t.Enabled)|$($t.State)|$($t.Execute)\") } }\n";
             var done = Shell.PowerShell(full, 60);
@@ -401,6 +454,9 @@ public class TaskScriptTests
         }
     }
 
+    /// <summary>The made-up id of the tool running the script (this process, as far as the script knows).</summary>
+    private const int ToolPid = 4242;
+
     private static ScheduledTask Task(FakeScheduler fake, List<string>? log = null) => new("tool watch", "Tool")
     {
         RunScript = fake.Run,
@@ -410,6 +466,7 @@ public class TaskScriptTests
         OwnerDirectory = Own,
         FileExists = _ => true,
         Log = (log ?? []).Add,
+        ProcessId = ToolPid,
     };
 
     private static void Enable(ScheduledTask task) => task.Enable(Exe, ["--config", "c.toml", "watch"], @"C:\rh-fake-config");
@@ -445,7 +502,7 @@ public class TaskScriptTests
         var fake = new FakeScheduler();
         fake.Add(Root, Exe, "Running", true);
         fake.Fail.Add($"register {New} disabled");
-        var error = Assert.Throws<InvalidOperationException>(() => Enable(Task(fake)));
+        var error = Assert.Throws<TaskChangeException>(() => Enable(Task(fake)));
         Assert.Contains("so nothing was changed", error.Message);
         Assert.Equal([$"register {New} disabled"], fake.Calls);
         Assert.Equal(new Dictionary<string, string> { [Old] = $"True|Running|{Exe}" }, fake.State);
@@ -457,7 +514,7 @@ public class TaskScriptTests
         var fake = new FakeScheduler();
         fake.Add(Root, Exe, "Running", true);
         fake.Fail.Add($"unregister {Old}");
-        var error = Assert.Throws<InvalidOperationException>(() => Enable(Task(fake)));
+        var error = Assert.Throws<TaskChangeException>(() => Enable(Task(fake)));
         Assert.Contains("out of the root folder, so it was left as it was", error.Message);
         Assert.True(fake.Calls.SequenceEqual(
             [$"register {New} disabled", $"export {Old}", $"stop {Old}", $"unregister {Old}", $"unregister {New}", $"start {Old}"]),
@@ -470,11 +527,86 @@ public class TaskScriptTests
     {
         var fake = new FakeScheduler { AliveArgs = "--config c.toml watch" };
         fake.Add(Root, Exe, "Running", true);
-        var error = Assert.Throws<InvalidOperationException>(() => Enable(Task(fake)));
-        Assert.True(error.Message.Contains("still running 30 seconds after", StringComparison.Ordinal), error.Message);
+        var error = Assert.Throws<TaskChangeException>(() => Enable(Task(fake)));
+        Assert.True(error.Message.Contains("still running 30 seconds after it was stopped: x.exe (pid -1)", StringComparison.Ordinal), error.Message);
+        Assert.True(error.Retry);
+        Assert.DoesNotContain('\n', error.Message);
         Assert.DoesNotContain($"unregister {Old}", fake.Calls);
         Assert.Equal($"unregister {New}", fake.Calls[^2]);
         Assert.Equal(new Dictionary<string, string> { [Old] = $"True|Running|{Exe}" }, fake.State);
+    }
+
+    // Finish setup, 3 Dec 2026: right-hand ran `meeting-summaries.exe --config "<abs>" check-shares autostart on`, whose
+    // command line contains the task's arguments, so the move waited 30 seconds for the tool itself and was refused.
+    private const string ShareArgs = @"--config ""C:\rh-fake-config\meeting-summaries.toml"" check-shares";
+    private const string OwnLine = @"""C:\rh-fake-programs\tool\meeting-summaries.exe"" " + ShareArgs + " autostart on";
+    private const string TaskLine = @"""C:\rh-fake-programs\tool\meeting-summaries-background.exe"" " + ShareArgs;
+
+    [Fact]
+    public void The_alive_filter_matches_only_a_command_line_ending_in_the_tasks_arguments()
+    {
+        var fake = new FakeScheduler();
+        fake.Processes.AddRange([
+            (ToolPid, "meeting-summaries.exe", OwnLine),                     // the tool running the script: never counted
+            (5150, "meeting-summaries.exe", OwnLine),                        // the same line in another process: contains, doesn't end with
+            (7001, "meeting-summaries-background.exe", TaskLine + "  "),     // the task's own process (spaces at the end ignored)
+            (7002, "python.exe", @"C:\venv\Scripts\python.exe -m tool " + ShareArgs),   // a launcher still ends with them
+            (7003, "other.exe", "other.exe " + ShareArgs + "-old"),
+        ]);
+        var done = fake.Run($"""
+            $toolPid = {ToolPid}
+            $taskArgs = {Shell.Quote(ShareArgs + " ")}
+            $alive = @({ScheduledTask.AliveFilter})
+            'matched=' + ((@($alive) | ForEach-Object {"{"} $_.ProcessId {"}"}) -join ',')
+            'names=' + {ScheduledTask.AliveNames}
+            """);
+        Assert.Contains("matched=7001,7002", done.StandardOutput);
+        Assert.Contains("names=meeting-summaries-background.exe (pid 7001), python.exe (pid 7002)", done.StandardOutput);
+    }
+
+    [Fact]
+    public void The_move_never_waits_for_the_tool_that_asked_for_it()
+    {
+        var fake = new FakeScheduler();
+        fake.Add(Root, Exe, "Running", true, ShareArgs);
+        fake.Processes.AddRange([(ToolPid, "meeting-summaries.exe", OwnLine), (5150, "meeting-summaries.exe", OwnLine)]);
+        var log = new List<string>();
+        Task(fake, log).Enable(Exe, ["--config", @"C:\rh-fake-config\meeting-summaries.toml", "check-shares"], @"C:\rh-fake-config");
+        Assert.True(fake.Calls.SequenceEqual(
+            [$"register {New} disabled", $"export {Old}", $"stop {Old}", $"unregister {Old}", $"enable {New}", $"start {New}"]),
+            string.Join(" / ", fake.Calls) + "\n" + fake.LastError);
+        Assert.Contains($"'tool watch' moved from the root folder to {Folder}.", log);
+    }
+
+    [Fact]
+    public void The_move_still_waits_for_the_tasks_own_process_and_names_it()
+    {
+        var fake = new FakeScheduler();
+        fake.Add(Root, Exe, "Running", true, ShareArgs);
+        fake.Processes.AddRange([(ToolPid, "meeting-summaries.exe", OwnLine), (7001, "meeting-summaries-background.exe", TaskLine)]);
+        var error = Assert.Throws<TaskChangeException>(() =>
+            Task(fake).Enable(Exe, ["--config", @"C:\rh-fake-config\meeting-summaries.toml", "check-shares"], @"C:\rh-fake-config"));
+        Assert.EndsWith("still running 30 seconds after it was stopped: meeting-summaries-background.exe (pid 7001)", error.Message);
+        Assert.DoesNotContain("4242", error.Message);
+        Assert.True(error.Retry);
+        Assert.Equal(new Dictionary<string, string> { [Old] = $"True|Running|{Exe}" }, fake.State);
+    }
+
+    [Fact]
+    public void A_restart_whose_old_process_wont_exit_names_it_and_starts_nothing()
+    {
+        var fake = new FakeScheduler();
+        fake.Add(Folder, Exe, "Running", true, ShareArgs);
+        fake.Processes.AddRange([(ToolPid, "meeting-summaries.exe", OwnLine), (7001, "meeting-summaries-background.exe", TaskLine)]);
+        var error = Assert.Throws<TaskChangeException>(() => Task(fake).Restart());
+        Assert.StartsWith("The task's process was still running 30 seconds after it was stopped (meeting-summaries-background.exe (pid 7001)), so nothing was started",
+            error.Message);
+        Assert.True(error.Retry);
+        Assert.Equal([$"stop {New}"], fake.Calls);
+
+        fake.Processes.RemoveAt(1);   // only the tool itself left: the restart goes ahead
+        Assert.True(Task(fake).Restart(), fake.LastError);
+        Assert.Equal([$"stop {New}", $"start {New}"], fake.Calls);
     }
 
     [Fact]
@@ -483,7 +615,7 @@ public class TaskScriptTests
         var fake = new FakeScheduler();
         fake.Add(Root, Exe, "Running", true);
         fake.Fail.Add($"enable {New}");
-        var error = Assert.Throws<InvalidOperationException>(() => Enable(Task(fake)));
+        var error = Assert.Throws<TaskChangeException>(() => Enable(Task(fake)));
         Assert.Contains("Couldn't enable the task, so it was put back as it was", error.Message);
         Assert.True(fake.Calls.SequenceEqual(
             [$"register {New} disabled", $"export {Old}", $"stop {Old}", $"unregister {Old}", $"enable {New}",
@@ -498,7 +630,7 @@ public class TaskScriptTests
         var fake = new FakeScheduler();
         fake.Add(Folder, Exe, "Running", true);
         fake.Fail.Add($"enable {New}");
-        Assert.Throws<InvalidOperationException>(() => Enable(Task(fake)));
+        Assert.Throws<TaskChangeException>(() => Enable(Task(fake)));
         Assert.Equal([$"unregister {New}", $"restore {New}", $"start {New}"], fake.Calls[^3..]);
         Assert.Equal(new Dictionary<string, string> { [New] = $"True|Running|{Exe}" }, fake.State);
     }
@@ -509,7 +641,7 @@ public class TaskScriptTests
         var fake = new FakeScheduler();
         fake.Add(Root, Exe, "Ready", true);
         fake.Fail.Add($"enable {New}");
-        Assert.Throws<InvalidOperationException>(() => Enable(Task(fake)));
+        Assert.Throws<TaskChangeException>(() => Enable(Task(fake)));
         Assert.DoesNotContain($"start {Old}", fake.Calls);
         Assert.Equal(new Dictionary<string, string> { [Old] = $"True|Ready|{Exe}" }, fake.State);
     }

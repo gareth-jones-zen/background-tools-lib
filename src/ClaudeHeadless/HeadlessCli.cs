@@ -95,39 +95,97 @@ public static class HeadlessCli
         if (action is null)
             return Bad(host, "the following arguments are required: action");
         var task = host.Task();
-        switch (action)
+        try
         {
-            case "on":
-                var (exe, prefix) = host.BackgroundCommand();
-                var line = task.Enable(exe, [.. prefix, "run-queue"], null, new TaskSchedule
-                {
-                    AtLogon = true,
-                    Every = TimeSpan.FromMinutes(every),
-                    // A run soon after the laptop is unlocked, so jobs that waited while it slept start at once rather
-                    // than at the next repeat, up to `every` minutes later (GJ, 19 Nov 2026).
-                    AfterUnlock = afterUnlock > 0 ? TimeSpan.FromMinutes(afterUnlock) : null,
-                    KeepRunning = false,
-                    TimeLimit = TimeSpan.FromHours(4),
-                });
-                host.Out.WriteLine($"Autostart is on: '{task.Name}' runs every {every} minutes, at logon"
-                                   + (afterUnlock > 0 ? $" and {afterUnlock} minute(s) after each unlock." : "."));
-                host.Out.WriteLine($"  {line}");
-                return 0;
-            case "off":
-                host.Out.WriteLine(task.Disable() ? "Autostart is off." : "Autostart was already off.");
-                return 0;
-            default:
-                var info = task.Status();
-                if (info is null)
-                {
-                    host.Out.WriteLine("Autostart is off.");
+            switch (action)
+            {
+                case "on":
+                    var (exe, prefix) = host.BackgroundCommand();
+                    var line = task.Enable(exe, [.. prefix, "run-queue"], null, new TaskSchedule
+                    {
+                        AtLogon = true,
+                        Every = TimeSpan.FromMinutes(every),
+                        // A run soon after the laptop is unlocked, so jobs that waited while it slept start at once rather
+                        // than at the next repeat, up to `every` minutes later (GJ, 19 Nov 2026).
+                        AfterUnlock = afterUnlock > 0 ? TimeSpan.FromMinutes(afterUnlock) : null,
+                        KeepRunning = false,
+                        TimeLimit = TimeSpan.FromHours(4),
+                    });
+                    host.Out.WriteLine($"Autostart is on: '{task.Name}' runs every {every} minutes, at logon"
+                                       + (afterUnlock > 0 ? $" and {afterUnlock} minute(s) after each unlock." : "."));
+                    host.Out.WriteLine($"  {line}");
                     return 0;
-                }
-                host.Out.WriteLine($"Autostart is on ('{task.Name}').");
-                foreach (var key in new[] { "state", "last_run", "last_result", "next_run" })
-                    host.Out.WriteLine($"  {key.Replace('_', ' '),-12} {info.GetValueOrDefault(key, "")}");
-                return 0;
+                case "off":
+                    host.Out.WriteLine(task.Disable() ? "Autostart is off." : "Autostart was already off.");
+                    return 0;
+                default:
+                    var info = task.Status();
+                    if (info is null)
+                    {
+                        host.Out.WriteLine("Autostart is off.");
+                        return 0;
+                    }
+                    host.Out.WriteLine($"Autostart is on ('{task.Name}').");
+                    foreach (var key in new[] { "state", "last_run", "last_result", "next_run" })
+                        host.Out.WriteLine($"  {key.Replace('_', ' '),-12} {info.GetValueOrDefault(key, "")}");
+                    return 0;
+            }
         }
+        catch (TaskChangeException error)
+        {
+            return AutostartRefused(error, action, host.Out, host.Err);
+        }
+    }
+
+    /// <summary>The tools built on HeadlessCli, each of which can register the queue task from its own exe (or its
+    /// <c>-background</c> twin): any of them runs the whole queue.</summary>
+    public static IReadOnlyList<string> QueueRunnerTools { get; } = ["claude-headless", "meeting-summaries", "meeting-preps"];
+
+    /// <summary>Whether another copy's queue task runs the queue: its arguments end in <c>run-queue</c> (how every
+    /// queue runner registers it), or, when its arguments aren't known, its exe is one of <see cref="QueueRunnerTools"/>.</summary>
+    public static bool RunsTheQueue(TaskOwnedElsewhereException error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        var words = error.Arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (words.Length > 0)
+            return words[^1].Trim('"') == "run-queue";
+        return QueueRunnerTools.Contains(ToolOf(error.Exe), StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>An exe's tool name: its file name without <c>.exe</c> or <c>-background</c>.</summary>
+    private static string ToolOf(string exe)
+    {
+        var name = Path.GetFileNameWithoutExtension(exe.Trim().Trim('"'));
+        return name.EndsWith("-background", StringComparison.OrdinalIgnoreCase) ? name[..^"-background".Length] : name;
+    }
+
+    /// <summary>An <c>autostart</c> command's refusal from Task Scheduler for the queue task, printed in one line; returns
+    /// the exit code. The queue task is the seat's, so when <paramref name="action"/> is <c>on</c> and another live copy's
+    /// queue runner already has it (claude-headless, or meeting-summaries' own <c>autostart on</c>), autostart is already
+    /// on: any runner works the whole queue, so it says so and returns 0. <c>off</c> in that case says whose it is and to
+    /// turn it off there, and returns 1: one tool never removes another's task. Anything else is
+    /// <see cref="TaskChangeException.Report"/>. For a tool with its own <c>autostart</c> for the queue task
+    /// (claude-headless): <c>catch (TaskChangeException e) { return HeadlessCli.AutostartRefused(e, action, Out, Err); }</c>.</summary>
+    public static int AutostartRefused(TaskChangeException error, string action, TextWriter output, TextWriter err)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        ArgumentNullException.ThrowIfNull(output);
+        if (error is TaskOwnedElsewhereException elsewhere && RunsTheQueue(elsewhere))
+        {
+            if (action == "on")
+            {
+                output.WriteLine($"Autostart is already on: '{TaskName}' runs the whole queue, from {elsewhere.Exe}.");
+                return 0;
+            }
+            if (action == "off")
+            {
+                var tool = ToolOf(elsewhere.Exe);
+                err.WriteLine($"'{TaskName}' belongs to {tool} ({elsewhere.Exe}), which runs the whole queue: turn it off there "
+                              + $"(`{tool} autostart off`).");
+                return 1;
+            }
+        }
+        return TaskChangeException.Report(error, err, $"autostart {action}");
     }
 
     private static int Bad(HeadlessHost host, string message)

@@ -134,6 +134,43 @@ public class CheckTests
         Assert.Equal("people", problem.Key);
     }
 
+    // GJ's rule for a quoted value that doesn't read (3 Dec 2026): starting and ending with the same quote, the inside is
+    // re-quoted with every ' doubled; otherwise the whole value is quoted, which reads back as typed. Before it, the
+    // whole value was always quoted, so `'built GJ's request'` became `'''built GJ''s request'''`.
+    [Theory]
+    [InlineData("status: 'this is a 'test' string'", "text after the closing quote", "status: 'this is a ''test'' string'", "this is a 'test' string")]
+    [InlineData("status: 'built GJ's request'", "text after the closing quote", "status: 'built GJ''s request'", "built GJ's request")]
+    [InlineData("status: \"say \"hi\" now\"", "text after the closing quote", "status: 'say \"hi\" now'", "say \"hi\" now")]
+    [InlineData("status: 'built GJ's request' # from the 3 Dec run", "text after the closing quote",
+        "status: 'built GJ''s request' # from the 3 Dec run", "built GJ's request")]
+    [InlineData("status: 'it's #2 of 3'   # see 'x'", "text after the closing quote", "status: 'it''s #2 of 3'   # see 'x'", "it's #2 of 3")]
+    [InlineData("path: \"C:\\Users\\alex\" or \"D:\\x\"", "text after the closing quote", "path: 'C:\\Users\\alex\" or \"D:\\x'", "C:\\Users\\alex\" or \"D:\\x")]
+    [InlineData("status: 'strange test", "a quoted value that isn't closed on its line", "status: '''strange test'", "'strange test")]
+    [InlineData("status: 'GJ's call # maybe", "text after the closing quote", "status: '''GJ''s call # maybe'", "'GJ's call # maybe")]
+    [InlineData("status: '", "a quoted value that isn't closed on its line", "status: ''''", "'")]
+    [InlineData("status: \"", "a quoted value that isn't closed on its line", "status: '\"'", "\"")]
+    public void A_quoted_value_that_doesnt_read_keeps_its_wrapper(string line, string what, string fixedLine, string reads)
+    {
+        var problem = Assert.Single(F.Check(Header("date: 2026-12-01", line)));
+        Assert.Equal(what, problem.What);
+        Assert.Equal(fixedLine, problem.Fixed);
+        var repair = F.Repair(Header("date: 2026-12-01", line));
+        Assert.Empty(repair.Left);
+        Assert.Equal(reads, F.Read(repair.Text).Get(line[..line.IndexOf(':', StringComparison.Ordinal)]));
+        Assert.Empty(F.Check(repair.Text));
+    }
+
+    [Fact]
+    public void A_list_items_wrapper_is_kept_too()
+    {
+        var text = Header("people:", "  - 'GJ's team' # leads", "  - \"Sam \"the\" lead\"", "  - 'Alex");
+        var problems = F.Check(text);
+        Assert.Equal(["  - 'GJ''s team' # leads", "  - 'Sam \"the\" lead'", "  - '''Alex'"], problems.Select(p => p.Fixed));
+        var repair = F.Repair(text);
+        Assert.Empty(repair.Left);
+        Assert.Equal(["GJ's team", "Sam \"the\" lead", "'Alex"], F.Read(repair.Text).List("people"));
+    }
+
     [Theory]
     [InlineData(new[] { "title: a value", "  carried on" }, 3, "the value of 'title' carries on onto this line; keep a value on one line")]
     [InlineData(new[] { "owner:", "  name: Alex", "  team: Platform" }, 3, "a nested map under 'owner', which the folder's readers don't understand")]

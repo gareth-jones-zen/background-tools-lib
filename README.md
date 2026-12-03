@@ -137,13 +137,28 @@ Most false alarms in a week of notifications came from runs that started as the 
 Task names are machine-wide, and until v0.7 every task was a fixed name in Task Scheduler's root folder that any copy's `autostart off` removed and any copy's `autostart on` replaced, whatever exe it ran: a test copy, a dev build or an elevated session could delete or hijack the installed tool's task.
 
 - **The folder.** A bare name (`"mail-triage watch"`) now lives in `TaskFolder.Current`: `\right-hand\<username>\`, or `RIGHT_HAND_TASK_FOLDER` if set (a test run, a second install). A name with a backslash is used as given (`\Claude EA\Transcript watcher`; `\old name` for the root). `ScheduledTask.Which` always carries `-TaskPath`.
-- **Ownership.** `Enable` and `Disable` change only a task whose exe is in this copy's folder (`OwnerDirectory`, default `AppContext.BaseDirectory`, so `tool.exe` and `tool-background.exe` both count) or whose exe no longer exists (`TaskOwnership.Of`: quotes stripped, variables expanded, folders compared whole, any case). Another live copy's is refused with `TaskOwnedElsewhereException` (an `InvalidOperationException`) naming its exe. A task whose exe can't be told (none, or a bare name found through `PATH`) is treated as another's. `AnyOwner = true` is only for removing a predecessor's task by its old name (a Python tool's).
+- **Ownership.** `Enable` and `Disable` change only a task whose exe is in this copy's folder (`OwnerDirectory`, default `AppContext.BaseDirectory`, so `tool.exe` and `tool-background.exe` both count) or whose exe no longer exists (`TaskOwnership.Of`: quotes stripped, variables expanded, folders compared whole, any case). Another live copy's is refused with `TaskOwnedElsewhereException` (a `TaskChangeException`, below) naming its exe and the task's arguments. A task whose exe can't be told (none, or a bare name found through `PATH`) is treated as another's. `AnyOwner = true` is only for removing a predecessor's task by its old name (a Python tool's).
 - **The move.** A task registered before v0.7 stays in the root and keeps working: `Status`, `Stop`, `Start` and `Restart` use the folder's task, else this copy's in the root, and `Status` adds `folder` (`\right-hand\alex.morgan\` or `\ (old place)`). The next `autostart on` moves it, all or nothing: register the new task in the folder **disabled**, stop the root's and wait for its process, unregister it, then enable the new one and start it. A failure at any step puts back what was there (the old task from its exported XML, restarted if it was running), so there are never two enabled copies, nor none where there was one. A root task of the same name that isn't this copy's is left alone, and said so. `Disable` removes this copy's task in both places, then the user's folder if it's left empty.
 - **`RIGHT_HAND_TASKS=off`.** Every change (`Enable`, `Disable`, `Stop`, `Start`, `Restart`) is refused before anything runs: it's logged (`ScheduledTask.Log`, standard error by default), the `bool`s return false, and `Enable` returns a line starting "not registered (tasks are off here...)". `Status` still reads. So a tool run directly in a test environment can't touch a task.
 
 **What changes for a tool: nothing in its code.** Its constant stays bare and it rebuilds against this version. Its own tests that assert script text with `-TaskName '...'` still find it (the `-TaskPath` comes after); a test that compares the whole `Which` needs the folder added. Each change now reads both places first (one more PowerShell run), and an `autostart on` or `off` refused by ownership exits with that message rather than replacing or removing another copy's task.
 
 **Tests.** `TaskIsolationTests.cs` runs the decisions against a fake runner, and the scripts themselves in PowerShell against fake ScheduledTasks cmdlets (module loading off, so a cmdlet left unfaked fails rather than reaching Task Scheduler): the move's order, each rollback, the empty-folder tidy. `LiveTaskTests.cs` is opt-in (`WINBACKGROUND_LIVE_TASKS=1`) and works only in a throwaway `\right-hand-test\<guid>\` with made-up names and cmd.exe never started; CI runs it on GitHub's runner.
+
+#### Refused changes: one exception, one line; the wait never counts the tool itself (Dec 2026)
+
+- **The wait for a task's process matches a command line that *ends with* the task's arguments, and never the tool running the script.** Finish setup ran `meeting-summaries.exe --config "C:\...\meeting-summaries.toml" check-shares autostart on`, whose command line *contains* the task's arguments (`--config "C:\...\meeting-summaries.toml" check-shares`), so moving the task out of the root waited 30 seconds for the tool itself and was refused (3 Dec 2026). `ScheduledTask.AliveFilter` now leaves out `$PID` (the script's PowerShell) and `$toolPid` (this process, which every script that waits sets), and matches only a line ending in the arguments (spaces at the end ignored). Task Scheduler starts a task's process as `"exe" args`, and a launcher (a venv's python) still ends with them. When the wait does run out, the message names what's still running: `...still running 30 seconds after it was stopped: tool-background.exe (pid 4120)`, for the move and for `Restart`.
+- **`TaskChangeException`** (an `InvalidOperationException`, so earlier catches still work) is what every refused or unfinished change throws: `Enable`, `Disable`, `Stop`, `Start` and `Restart` when Task Scheduler refuses or a process won't exit, reading the task when PowerShell fails, and `TaskOwnedElsewhereException`, now derived from it. `Message` is the reason on one line (PowerShell's "At line:12 char:3" and what follows it left off). `Retry` is true where trying again in a minute may help (busy, refused, still running) and false for another copy's task. **A tool's own test** that uses `Assert.Throws<InvalidOperationException>` for one of these needs `TaskChangeException` (or `Assert.ThrowsAny`).
+- **A tool's `autostart` catches it in one line**, so a refusal prints the reason rather than a stack trace:
+
+  ```csharp
+  catch (TaskChangeException error)
+  {
+      return TaskChangeException.Report(error, host.Err);   // the message, " Run `autostart on` again in a minute." if Retry; returns 1
+  }
+  ```
+
+  `Report(error, err, command)` names another command to run again (`"check-shares autostart on"`, `"autostart off"`); `TaskChangeException.Line(error, command)` is the same line as text.
 
 ### M365Graph
 
@@ -286,6 +301,16 @@ claude-headless autostart on  # run the queue every 15 minutes and at logon (cla
   recognized` (2 Dec 2026). The exe is run directly, so cmd.exe no longer parses the arguments. An exe on the PATH, or
   a shim of another shape (node and `cli.js`), is run as found. Moved here from meeting-preps 1.14.0; a tool that
   calls `Which` itself (once, with no wait) gets null for that moment rather than a shim that fails.
+- **The queue task is the seat's, whichever tool registered it (Dec 2026).** `claude-headless run-queue` can be
+  registered by claude-headless or by another tool built on `HeadlessCli` (meeting-summaries' `autostart on`), each
+  from its own exe, and the task-ownership check refuses one tool replacing another's. `HeadlessCli`'s `autostart` now
+  reads that refusal: when the other copy's task is a queue runner (`HeadlessCli.RunsTheQueue`: its arguments end in
+  `run-queue`, or, when they aren't known, its exe is one of `HeadlessCli.QueueRunnerTools` or its `-background` twin),
+  `on` prints "Autostart is already on: 'claude-headless run-queue' runs the whole queue, from <exe>." and exits 0, as
+  any runner works the whole queue; `off` says whose it is and to turn it off there, and exits 1, since one tool never
+  removes another's task. Any other refusal is `TaskChangeException.Report`'s line, exit 1. A tool with its own
+  `autostart` for the queue task (claude-headless) gets the same with
+  `catch (TaskChangeException e) { return HeadlessCli.AutostartRefused(e, action, Out, Err); }`.
 
 #### Deliberate differences from the Python version
 
@@ -707,7 +732,11 @@ optionally followed by a comment.
 - **`Check` names each problem** with its line number in the file (the opening `---` is line 1), its key, the line,
   what's wrong in plain words, and the line as it should be when the fix is obvious: the value quoted as `Value` would
   write it (a double-quoted Windows path, `"C:\Users"`, becomes the path as typed; a list with an empty item loses
-  the empty item). **No fix is offered** for a value carried onto a second line, a block value (`|`, `>`), a nested
+  the empty item). **A quoted value that doesn't read** (text after its closing quote, or never closed) that starts
+  and ends with the same quote keeps that pair as its wrapper: the inside is single-quoted with every `'` doubled
+  (`'built GJ's request'` to `'built GJ''s request'`, `"say "hi" now"` to `'say "hi" now'`), and a ` # comment` after
+  the closing quote stays a comment (Dec 2026; before, the whole value was quoted, so the outer quotes became text).
+  Otherwise the whole value is quoted, so it reads back as typed (`'strange test` to `'''strange test'`). **No fix is offered** for a value carried onto a second line, a block value (`|`, `>`), a nested
   map, a key given twice, a list item with no key above it, a line that isn't `key: value`, a key outside the subset,
   or a header whose `---` is never closed. Valid YAML outside the subset is reported too, on purpose: a folded value or
   a nested map is misread by the tools' single-line readers, two of which guard what may be shared. A file without a
@@ -805,7 +834,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock) under AOT.
+`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 

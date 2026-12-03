@@ -58,6 +58,20 @@ public class ScheduledTaskTests
     }
 
     [Fact]
+    public void Stop_and_wait_never_waits_for_the_tool_running_it()
+    {
+        // The tool's own `... check-shares autostart on` contained its task's arguments, so it waited on itself (3 Dec
+        // 2026): every script that waits says which process is the tool, and the filter matches only a line's end.
+        var task = new ScheduledTask("background-tools-lib test watch");
+        var self = $"$toolPid = {Environment.ProcessId}";
+        Assert.Contains(self, task.StopAndWait());
+        Assert.Contains(self, task.EnableScript(@"C:\x\tool.exe", ["--config", @"C:\x\c.toml", "watch"], @"C:\x", TaskSchedule.Watcher, moveFromRoot: true));
+        Assert.Contains("$_.ProcessId -ne $toolPid", ScheduledTask.AliveFilter);
+        Assert.Contains(".EndsWith(", ScheduledTask.AliveFilter);
+        Assert.DoesNotContain(".Contains(", ScheduledTask.AliveFilter);
+    }
+
+    [Fact]
     public void The_alive_filter_does_not_find_the_script_running_it()
     {
         // Read-only: lists processes whose command line holds a unique marker. Only this script's own
@@ -66,8 +80,8 @@ public class ScheduledTaskTests
         var done = Shell.PowerShell($$"""
             $taskArgs = {{Shell.Quote(marker)}}
             $alive = {{ScheduledTask.AliveFilter}}
-            $self = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($taskArgs) }
-            "alive=$(@($alive).Count) self=$(@($self).Count)"
+            $mine = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($taskArgs) }
+            "alive=$(@($alive).Count) self=$(@($mine).Count)"
             """, 60);
         Assert.Equal(0, done.ExitCode);
         Assert.Equal("alive=0 self=1", done.StandardOutput.Trim());   // self=1 shows the marker really was there to find

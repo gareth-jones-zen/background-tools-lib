@@ -54,7 +54,11 @@ public interface ITask
 /// copy's, until <see cref="Enable(string, IReadOnlyList{string}, string?, TaskSchedule)"/> moves it. Enable and
 /// Disable change only a task whose exe is in this copy's folder (<see cref="OwnerDirectory"/>) or no longer exists
 /// (<see cref="TaskOwnership"/>); another live copy's is refused with <see cref="TaskOwnedElsewhereException"/>.
-/// With <c>RIGHT_HAND_TASKS=off</c> nothing that changes a task runs: it's logged and nothing is done.</para></summary>
+/// With <c>RIGHT_HAND_TASKS=off</c> nothing that changes a task runs: it's logged and nothing is done.</para>
+///
+/// <para><b>Refusals (Dec 2026).</b> Every change Task Scheduler refuses, or that can't finish, throws
+/// <see cref="TaskChangeException"/> (the owned-elsewhere case included) with the reason on one line, so a tool's
+/// <c>autostart</c> catches one type and prints it with <see cref="TaskChangeException.Report"/>.</para></summary>
 public sealed class ScheduledTask(string name, string description = "", IReadOnlyDictionary<string, string>? results = null) : ITask
 {
     private const string NotRunYet = "267011", Running = "267009";   // SCHED_S_TASK_HAS_NOT_RUN, SCHED_S_TASK_RUNNING
@@ -88,6 +92,13 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     internal string RootFolder { get; init; } = TaskFolder.Root;
 
     internal Func<string, bool> FileExists { get; init; } = File.Exists;
+
+    /// <summary>This process's id, which the wait for a task's process never counts (see <see cref="AliveFilter"/>);
+    /// tests put a made-up one here.</summary>
+    internal int ProcessId { get; init; } = Environment.ProcessId;
+
+    /// <summary>PowerShell: the line that tells a script which process is the tool running it.</summary>
+    private string ToolPid => $"$toolPid = {ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 
     /// <summary>The folder this task is registered in: <see cref="TaskFolder.Current"/> for a bare name.</summary>
     public string Folder => Place.Folder;
@@ -182,7 +193,10 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
                   if (-not $alive) { break }
                   Start-Sleep -Milliseconds 500
                 }
-                if ($taskArgs -and ({{AliveFilter}})) { throw 'its process was still running 30 seconds after it was stopped' }
+                if ($taskArgs) {
+                  $alive = @({{AliveFilter}})
+                  if ($alive) { throw ('its process was still running 30 seconds after it was stopped: ' + {{AliveNames}}) }
+                }
                 Unregister-ScheduledTask {{rootWhich}} -Confirm:$false
                 'moved'
               } catch {
@@ -197,6 +211,7 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
             # winbackground: enable
             $ErrorActionPreference = 'Stop'
             $me = "$env:USERDOMAIN\$env:USERNAME"
+            {{ToolPid}}
             $action = New-ScheduledTaskAction -Execute {{Shell.Quote(exe)}} -Argument {{Shell.Quote(line)}} -WorkingDirectory {{Shell.Quote(folder)}}
             $triggers = @({{string.Join(", ", triggers)}})
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
@@ -247,8 +262,8 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     /// <summary>Register the task in its folder, moving this copy's task out of the root if it's there (see
     /// <see cref="EnableScript(string, IReadOnlyList{string}, string?, TaskSchedule, bool)"/>). Throws
     /// <see cref="TaskOwnedElsewhereException"/> if the folder's task runs another live copy's exe, and
-    /// InvalidOperationException if Task Scheduler refuses. With <c>RIGHT_HAND_TASKS=off</c> nothing is registered,
-    /// and the line returned says so.</summary>
+    /// <see cref="TaskChangeException"/> (worth a retry) if Task Scheduler refuses or the root's task's process won't
+    /// exit. With <c>RIGHT_HAND_TASKS=off</c> nothing is registered, and the line returned says so.</summary>
     public string Enable(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule)
     {
         var line = $"{exe} {Shell.ListToCommandLine(args)}";
@@ -262,19 +277,33 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
             Log($"'{Leaf}' in the root folder runs {inRoot.Exe}, not this copy, so it was left alone; remove it in Task Scheduler if it's no longer wanted.");
         var done = RunScript(EnableScript(exe, args, workingDir, schedule, move));
         if (done.ExitCode != 0)
-            throw new InvalidOperationException($"Couldn't create the task: {Clip(done)}");
+            throw new TaskChangeException($"Couldn't create the task: {Clip(done)}", retry: true);
         if (Lines(done).Contains("moved"))
             Log($"'{Leaf}' moved from the root folder to {Folder}.");
         return line;
     }
 
-    /// <summary>PowerShell: the processes still running the task, found by its arguments ($taskArgs) in their
-    /// command lines. Never this script's own powershell.exe ($PID): Enable's script contains the arguments
-    /// literally, so without that it always found itself and waited the full 30 seconds. Not narrowed further by
-    /// the program's path either: a launcher (a venv's python, py.exe) can run the real process from another
-    /// exe, and missing a live watcher brings back the race below, while a false match only costs a wait.</summary>
+    /// <summary>PowerShell: the processes still running the task, found by its arguments ($taskArgs) ending their
+    /// command lines (spaces at the end ignored), since Task Scheduler starts a task's process as <c>"exe" args</c>.
+    /// <list type="bullet">
+    /// <item>Never this script's own powershell.exe ($PID): Enable's script contains the arguments literally, so
+    /// without that it always found itself and waited the full 30 seconds.</item>
+    /// <item>Never the tool that ran the script ($toolPid, which each script sets to <see cref="ProcessId"/>), and
+    /// <b>ends with</b>, not contains: <c>tool.exe --config "C:\...\c.toml" check-shares autostart on</c> contains
+    /// its task's <c>--config "C:\...\c.toml" check-shares</c>, so the tool took itself for the task still running,
+    /// waited the full 30 seconds and refused the move (Finish setup, 3 Dec 2026).</item>
+    /// <item>Not narrowed by the program's path: a launcher (a venv's python, py.exe) can run the real process from
+    /// another exe, still with the task's arguments last, and missing a live watcher brings back the race below,
+    /// while a false match only costs a wait.</item>
+    /// </list>
+    /// Where $toolPid isn't set (a script of the caller's own), only $PID is left out.</summary>
     public const string AliveFilter =
-        "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($taskArgs) }";
+        "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.ProcessId -ne $toolPid -and $_.CommandLine " +
+        "-and \"$taskArgs\".Trim() -and $_.CommandLine.TrimEnd().EndsWith(\"$taskArgs\".Trim(), [StringComparison]::Ordinal) }";
+
+    /// <summary>PowerShell: the processes in $alive by name and id ("tool-background.exe (pid 4120)"), for a message
+    /// that says what's still running.</summary>
+    internal const string AliveNames = "((@($alive) | ForEach-Object { '' + $_.Name + ' (pid ' + $_.ProcessId + ')' }) -join ', ')";
 
     /// <summary>PowerShell: stop the task, then wait (up to 30 seconds) until its process has actually gone.
     ///
@@ -283,8 +312,9 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     /// exited too, leaving no watcher at all. The process is found by the task's own arguments.</summary>
     public string StopAndWait() => StopAndWait(Which);
 
-    private static string StopAndWait(string which) => $$"""
+    private string StopAndWait(string which) => $$"""
 
+        {{ToolPid}}
         $existing = Get-ScheduledTask {{which}} -ErrorAction SilentlyContinue
         if ($existing) {
           $taskArgs = $existing.Actions[0].Arguments
@@ -311,14 +341,15 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
 
             """);
         if (done.ExitCode != 0)
-            throw new InvalidOperationException($"Couldn't stop the task: {Clip(done)}");
+            throw new TaskChangeException($"Couldn't stop the task: {Clip(done)}", retry: true);
         return Lines(done).Contains("stopped");
     }
 
     /// <summary>Stop the task, wait (up to 30 seconds) for its process to exit, and start it again. Never with
     /// `schtasks /End` then `/Run`: the stop returns before the process exits, so the new process finds the old one
     /// still holding its lock and quits, and nothing runs (three watchers, 11 Nov 2026). If the old process is still
-    /// there after the wait, nothing is started and this throws: the old version carries on running.</summary>
+    /// there after the wait, nothing is started and this throws <see cref="TaskChangeException"/> naming it: the old
+    /// version carries on running.</summary>
     public bool Restart()
     {
         if (Refused("restarted") || Target() is not { } which)
@@ -328,7 +359,10 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
             # winbackground: restart
             {{StopAndWait(which)}}
             if ($existing) {
-              if ($taskArgs -and ({{AliveFilter}})) { 'still-running'; exit 0 }
+              if ($taskArgs) {
+                $alive = @({{AliveFilter}})
+                if ($alive) { 'still-running'; 'alive: ' + {{AliveNames}}; exit 0 }
+              }
               Start-ScheduledTask {{which}}
               'restarted'
             }
@@ -336,9 +370,14 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
 
             """);
         if (done.ExitCode != 0)
-            throw new InvalidOperationException($"Couldn't restart the task: {Clip(done)}");
+            throw new TaskChangeException($"Couldn't restart the task: {Clip(done)}", retry: true);
         if (Lines(done).Contains("still-running"))
-            throw new InvalidOperationException("The task's process was still running 30 seconds after it was stopped, so nothing was started; it carries on as it was. Try again, or end the process in Task Manager.");
+        {
+            var alive = Lines(done).FirstOrDefault(l => l.StartsWith("alive: ", StringComparison.Ordinal))?[7..];
+            throw new TaskChangeException("The task's process was still running 30 seconds after it was stopped"
+                + (string.IsNullOrWhiteSpace(alive) ? "" : $" ({alive})")
+                + ", so nothing was started; it carries on as it was. If it doesn't exit, end it in Task Manager.", retry: true);
+        }
         return Lines(done).Contains("restarted");
     }
 
@@ -355,7 +394,7 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
 
             """);
         if (done.ExitCode != 0)
-            throw new InvalidOperationException($"Couldn't start the task: {Clip(done)}");
+            throw new TaskChangeException($"Couldn't start the task: {Clip(done)}", retry: true);
         return Lines(done).Contains("started");
     }
 
@@ -384,7 +423,7 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
         {
             var done = RunScript(DisableScript(remove));
             if (done.ExitCode != 0)
-                throw new InvalidOperationException($"Couldn't remove the task: {Clip(done)}");
+                throw new TaskChangeException($"Couldn't remove the task: {Clip(done)}", retry: true);
             removed = Lines(done).Contains("removed");
         }
         if (refused is not null)
@@ -523,7 +562,7 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     {
         var done = RunScript(QueryScript());
         if (done.ExitCode != 0)
-            throw new InvalidOperationException($"Couldn't read the task: {Clip(done)}");
+            throw new TaskChangeException($"Couldn't read the task: {Clip(done)}", retry: true);
         var values = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         foreach (var raw in done.StandardOutput.Split('\n'))
         {
@@ -560,7 +599,7 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
 
     private TaskOwnedElsewhereException Elsewhere(Found found, string what) => new(Leaf, found.Folder, found.Exe,
         $"The task '{Leaf}' in {found.Folder} runs {found.Exe}, not this copy ({OwnerDirectory.TrimEnd('\\')}), so this copy {what}. " +
-        "Remove it in Task Scheduler if it's no longer wanted.");
+        "Remove it in Task Scheduler if it's no longer wanted.", found.Values.GetValueOrDefault("arguments", ""));
 
     /// <summary>True (and logged) when RIGHT_HAND_TASKS=off: nothing that changes a task runs.</summary>
     private bool Refused(string what)
@@ -574,9 +613,21 @@ public sealed class ScheduledTask(string name, string description = "", IReadOnl
     private static HashSet<string> Lines(Completed done) =>
         done.StandardOutput.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>Why a script failed, on one line: its standard error (else its output) up to PowerShell's "At line:1
+    /// char:5" and the lines that follow it, which say where in the script rather than why, then at most 400
+    /// characters. A <see cref="TaskChangeException"/>'s message is printed as it is.</summary>
     private static string Clip(Completed done)
     {
-        var text = (string.IsNullOrEmpty(done.StandardError) ? done.StandardOutput : done.StandardError).Trim();
+        var raw = string.IsNullOrWhiteSpace(done.StandardError) ? done.StandardOutput : done.StandardError;
+        var kept = new List<string>();
+        foreach (var line in raw.Split('\n').Select(l => l.Trim()))
+        {
+            if (kept.Count > 0 && line.StartsWith("At ", StringComparison.Ordinal) && line.Contains(" char:", StringComparison.Ordinal))
+                break;
+            if (line.Length > 0)
+                kept.Add(line);
+        }
+        var text = string.Join(' ', kept);
         return text.Length > 400 ? text[..400] : text;
     }
 }

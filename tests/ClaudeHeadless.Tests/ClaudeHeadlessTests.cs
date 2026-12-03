@@ -383,15 +383,21 @@ public class CliTests : IDisposable
     {
         public List<(string Exe, IReadOnlyList<string> Args, TaskSchedule? Schedule)> Enabled { get; } = [];
         public string Name => HeadlessCli.TaskName;
+
+        /// <summary>What Enable and Disable throw, as ScheduledTask does when Task Scheduler refuses; null for none.</summary>
+        public TaskChangeException? Refusal;
+
         public string Enable(string exe, IReadOnlyList<string> args, string? workingDir) => Enable(exe, args, workingDir, TaskSchedule.Watcher);
 
         public string Enable(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule)
         {
+            if (Refusal is not null)
+                throw Refusal;
             Enabled.Add((exe, args, schedule));
             return exe + " " + string.Join(' ', args);
         }
 
-        public bool Disable() => false;
+        public bool Disable() => Refusal is null ? false : throw Refusal;
         public bool Stop() => false;
         public bool Start() => false;
         public IReadOnlyDictionary<string, string>? Status() => new Dictionary<string, string> { ["state"] = "Ready", ["next_run"] = "soon" };
@@ -457,6 +463,65 @@ public class CliTests : IDisposable
         Assert.Equal("Autostart was already off.\n", Run("autostart", "off").Out);
         Assert.Equal("Autostart is on ('claude-headless run-queue').\n  state        Ready\n  last run     \n  last result  \n  next run     soon\n",
             Run("autostart", "status").Out);
+    }
+
+    private const string HeadlessExe = @"C:\Users\x\AppData\Local\Programs\claude-headless\claude-headless-background.exe";
+
+    private static TaskOwnedElsewhereException Owned(string exe, string arguments) =>
+        new(HeadlessCli.TaskName, @"\right-hand\Test User\", exe, $"The task '{HeadlessCli.TaskName}' runs {exe}, not this copy.", arguments);
+
+    [Fact]
+    public void Autostart_on_finds_the_queue_task_already_run_by_another_tool()
+    {
+        // meeting-summaries' `autostart on` after claude-headless had registered the seat's queue task (3 Dec 2026):
+        // any queue runner works the whole queue, so it's already on, not a crash.
+        task.Refusal = Owned(HeadlessExe, "run-queue");
+        Assert.Equal((0, $"Autostart is already on: 'claude-headless run-queue' runs the whole queue, from {HeadlessExe}.\n", ""),
+            Run("autostart", "on"));
+
+        // Arguments not known: told by the exe's name, as a queue runner's -background twin or itself.
+        task.Refusal = Owned(@"C:\dev\meeting-summaries\bin\meeting-summaries-background.exe", "");
+        Assert.Equal(0, Run("autostart", "on").Code);
+        task.Refusal = Owned(@"""C:\dev\meeting-preps\meeting-preps.exe""", "");
+        Assert.Equal(0, Run("autostart", "on").Code);
+        Assert.Empty(task.Enabled);
+    }
+
+    [Fact]
+    public void Autostart_off_leaves_another_tools_queue_task_and_says_whose_it_is()
+    {
+        task.Refusal = Owned(HeadlessExe, "--config \"C:\\x\\c.toml\" run-queue");
+        var (code, output, error) = Run("autostart", "off");
+        Assert.Equal(1, code);
+        Assert.Equal("", output);
+        Assert.Equal($"'claude-headless run-queue' belongs to claude-headless ({HeadlessExe}), which runs the whole queue: turn it off there (`claude-headless autostart off`).{Environment.NewLine}",
+            error);
+    }
+
+    [Fact]
+    public void Any_other_refusal_is_one_line_and_exit_1()
+    {
+        // A task of that name that isn't a queue runner's: refused as any other copy's, not worth a retry.
+        task.Refusal = Owned(@"C:\Other\tool.exe", "watch");
+        var (code, output, error) = Run("autostart", "on");
+        Assert.Equal((1, ""), (code, output));
+        Assert.Equal($"The task '{HeadlessCli.TaskName}' runs C:\\Other\\tool.exe, not this copy.{Environment.NewLine}", error);
+
+        task.Refusal = new TaskChangeException("Couldn't create the task: Access is denied", retry: true);
+        Assert.Equal((1, "", $"Couldn't create the task: Access is denied. Run `autostart on` again in a minute.{Environment.NewLine}"),
+            Run("autostart", "on"));
+        Assert.EndsWith($"Run `autostart off` again in a minute.{Environment.NewLine}", Run("autostart", "off").Err);
+    }
+
+    [Fact]
+    public void A_queue_runner_is_told_by_its_arguments_first()
+    {
+        Assert.True(HeadlessCli.RunsTheQueue(Owned(@"C:\anything\x.exe", "run-queue")));
+        Assert.True(HeadlessCli.RunsTheQueue(Owned(@"C:\anything\x.exe", "--config \"C:\\a b\\c.toml\" run-queue ")));
+        Assert.False(HeadlessCli.RunsTheQueue(Owned(HeadlessExe, "run-queue-old")));
+        Assert.False(HeadlessCli.RunsTheQueue(Owned(HeadlessExe, "status")));
+        Assert.True(HeadlessCli.RunsTheQueue(Owned(HeadlessExe, "")));
+        Assert.False(HeadlessCli.RunsTheQueue(Owned(@"C:\Other\tool-background.exe", "")));
     }
 
     [Fact]

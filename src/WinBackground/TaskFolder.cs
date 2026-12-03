@@ -107,9 +107,44 @@ public static class TaskOwnership
     }
 }
 
-/// <summary>A task this copy won't remove or replace, because it runs another copy's exe that still exists.</summary>
-public sealed class TaskOwnedElsewhereException(string task, string folder, string exe, string message)
-    : InvalidOperationException(message)
+/// <summary>A Task Scheduler change that was refused or didn't finish: a task that couldn't be created, removed,
+/// stopped, started or restarted, or one this copy may not change (<see cref="TaskOwnedElsewhereException"/>). Its
+/// <c>Message</c> is the reason on one line, ready to print. An <see cref="InvalidOperationException"/>, so a catch
+/// written before it was added still catches it (Dec 2026).</summary>
+public class TaskChangeException(string message, bool retry, Exception? inner = null) : InvalidOperationException(message, inner)
+{
+    /// <summary>True when trying again in a minute may work (Task Scheduler busy or refusing, a process slow to exit);
+    /// false when it won't (another copy's task).</summary>
+    public bool Retry { get; } = retry;
+
+    /// <summary>A tool's <c>autostart</c> catch in one line: writes the message to <paramref name="err"/>, with "Run
+    /// `autostart on` again in a minute." after it when <see cref="Retry"/> (<paramref name="command"/> names another
+    /// command to run again), and returns 1, the exit code. So a refusal is one line rather than a stack trace.</summary>
+    public static int Report(TaskChangeException error, TextWriter err, string command = "autostart on")
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        ArgumentNullException.ThrowIfNull(err);
+        err.WriteLine(Line(error, command));
+        return 1;
+    }
+
+    /// <summary>The line <see cref="Report"/> writes.</summary>
+    public static string Line(TaskChangeException error, string command = "autostart on")
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        var text = error.Message.Trim();
+        if (!error.Retry)
+            return text;
+        if (text.Length > 0 && text[^1] is not ('.' or '!' or '?'))
+            text += ".";
+        return $"{text} Run `{command}` again in a minute.";
+    }
+}
+
+/// <summary>A task this copy won't remove or replace, because it runs another copy's exe that still exists. Never worth
+/// retrying (<see cref="TaskChangeException.Retry"/> is false): the other copy's task stays until it's removed there.</summary>
+public sealed class TaskOwnedElsewhereException(string task, string folder, string exe, string message, string arguments = "")
+    : TaskChangeException(message, retry: false)
 {
     /// <summary>The task's name, without its folder.</summary>
     public string Task { get; } = task;
@@ -119,4 +154,8 @@ public sealed class TaskOwnedElsewhereException(string task, string folder, stri
 
     /// <summary>The exe the task runs.</summary>
     public string Exe { get; } = exe;
+
+    /// <summary>The arguments the task passes it ("" when not known), so a caller can tell what the other copy's task
+    /// does (a queue runner's end in <c>run-queue</c>).</summary>
+    public string Arguments { get; } = arguments;
 }

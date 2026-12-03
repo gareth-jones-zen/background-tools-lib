@@ -378,16 +378,17 @@ public static class Frontmatter
 
     /// <summary>A value (already trimmed, not empty). The fix, when there is one, is the value as <see cref="Value"/>
     /// writes it: the raw text for anything that didn't read, the inside of a double-quoted value with a backslash that
-    /// isn't an escape (a Windows path), the items of a list with an empty item.</summary>
+    /// isn't an escape (a Windows path), the items of a list with an empty item; a quoted value that doesn't read is
+    /// <see cref="Requote"/>'s.</summary>
     private static Scalar ParseScalar(string v, bool inList, bool item)
     {
         if (v[0] is '\'' or '"')
         {
             var end = v[0] == '\'' ? SingleQuoted(v, 0, out var text, out var problem) : DoubleQuoted(v, 0, out text, out problem);
             if (end < 0)
-                return new Scalar(null, null, problem, Value(v));
+                return new Scalar(null, null, problem, Requote(v));
             if (!OnlyComment(v[(end + 1)..]))
-                return new Scalar(null, null, "text after the closing quote", Value(v));
+                return new Scalar(null, null, "text after the closing quote", Requote(v));
             if (problem is not null)   // a backslash that isn't an escape (a Windows path): the inside as it was typed
                 return new Scalar(text, null, problem, Value(problem.Contains("escape", StringComparison.Ordinal) ? v[1..end] : text));
             return new Scalar(text, null, null, null);
@@ -400,6 +401,31 @@ public static class Frontmatter
         if (PlainProblem(plain, inList) is { } what)
             return new Scalar(null, null, what, Value(v));
         return new Scalar(plain, null, null, null);
+    }
+
+    /// <summary>The fix for a quoted value that doesn't read (text after its closing quote, or never closed), by GJ's rule
+    /// of 3 Dec 2026. When it starts and ends with the same quote (two characters at least; a <c> # comment</c> after that
+    /// quote counts, and stays a comment on the fixed line), the outer quotes were meant as the wrapper and the ones
+    /// inside as text, so the fix is the inside in single quotes with every <c>'</c> doubled: <c>'built GJ's request'</c>
+    /// becomes <c>'built GJ''s request'</c>, <c>"say "hi" now"</c> becomes <c>'say "hi" now'</c>. Quoting the whole raw
+    /// value instead made the outer quotes part of the text (<c>'''built GJ''s request'''</c>). Otherwise (<c>'strange
+    /// test</c>) the whole value is quoted as <see cref="Value"/> writes it (<c>'''strange test'</c>), which reads back as
+    /// typed.</summary>
+    private static string Requote(string v)
+    {
+        var quote = v[0];
+        // The first ' #' straight after a quote starts the comment, as it would after a value that read.
+        for (var i = 2; i < v.Length; i++)
+        {
+            if (v[i] != '#' || !IsBlank(v[i - 1]))
+                continue;
+            var value = v[..i].TrimEnd(' ', '\t');
+            if (value.Length >= 2 && value[^1] == quote)
+                return Quote(OneLine(value[1..^1])) + v[value.Length..];
+        }
+        if (v.Length >= 2 && v[^1] == quote)
+            return Quote(OneLine(v[1..^1]));
+        return Value(v);
     }
 
     /// <summary>A plain value up to a comment (' #'), trimmed.</summary>
