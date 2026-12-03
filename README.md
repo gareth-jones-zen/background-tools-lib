@@ -216,6 +216,11 @@ catch (Exception error) when (graph.Explain(error, ["Presence.Read.All"],
 - **`ConsentRules`** are read with the sign-in's `.default` token: Microsoft Graph's service principal (each permission's `type`), its `delegatedPermissionClassifications` (the low-risk ones) and `/policies/authorizationPolicy` (what users may consent to). Reading them needs Application.Read.All and Policy.Read.All in the token; any part that can't be read is left unknown, and the answer becomes "not consented (it may need an admin)", with both fixes. They're kept for a week in `graph-consent-rules.json` beside the token cache (`ConsentRulesPath`; "" keeps none), so a scheduled run reads them at most weekly. `GraphClientOptions.ConsentRules` supplies them instead (tests); a client given a token function reads none.
 - **`graph.ExplainMissingAsync(scopes, context)`** (or `ExplainMissing`), for a sign-in's summary with no failure to go on: null when the sign-in holds every scope, else the problem for the ones it doesn't.
 - **`GraphRequestException.Code` and `GraphMessage`** are Graph's error code and message from the body; `Method` and `Url` the request.
+- **`AccessRefusal.Reason(error, explained)` (Dec 2026)**: whether a failure means the person can't read a source (a
+  folder, a channel, a notebook): a 403 with the permission held (`explained` is `RefusedByGraph`, or no explanation
+  given) or a 404 ("not found, or not shared with you"). Not consented, needs an admin, a lapsed sign-in, the network or
+  a 5xx give null: those stay real failures. Pass the tool's `Explain` result when it has one. The skip itself is
+  ReviewQueue's `AccessRefusals`.
 
 #### Sharing the token cache with the Python tools
 
@@ -274,6 +279,13 @@ claude-headless autostart on  # run the queue every 15 minutes and at logon (cla
 - **Once a limit is known, later runs don't start** until it has passed (plus five minutes). **One notification per limit:** `Retry()` returns true only the first time a limit is seen.
 - **The prompt goes on stdin with Windows line ends**, exactly as Python's text-mode pipe sent it, and the output is read as UTF-8 with universal newlines.
 - **Tools take `IClaudeRunner`**, so their tests give a fake and never spend usage.
+- **npm's shim is run through to its exe (Dec 2026).** `ClaudeRunner.Which` reads npm's `claude.cmd` and returns the
+  `claude.exe` it names (`NpmShim.Behind`), or null while that exe is missing, so `Exe()` waits for it (up to two
+  minutes) as it does for a missing shim. Claude Code's auto-updater rewrites the npm package, leaving the shim and not
+  yet the exe; running the shim then failed a job with cmd.exe's `'"...\npm\\node_modules\...\claude.exe"' is not
+  recognized` (2 Dec 2026). The exe is run directly, so cmd.exe no longer parses the arguments. An exe on the PATH, or
+  a shim of another shape (node and `cli.js`), is run as found. Moved here from meeting-preps 1.14.0; a tool that
+  calls `Which` itself (once, with no wait) gets null for that moment rather than a shim that fails.
 
 #### Deliberate differences from the Python version
 
@@ -408,6 +420,35 @@ source = "my-tool"
 var review = raw.TryGetValue("review", out var section) ? ReviewSettings.Read(section, settingsPath, MyPathRules) : null;
 review?.Open().Add(review.Source, "added", fields);
 ```
+
+#### A source the person can't read: `AccessRefusals` (Dec 2026)
+
+**A refused source is a logged skip and one review item, raised once and cleared when it reads again; never a
+failure, a notification or a watchdog alarm.** For a SharePoint folder, a Teams channel or a OneNote notebook the
+person isn't (or is no longer) given access to.
+
+```csharp
+var refusals = new AccessRefusals("sharepoint-files", AccessRefusals.Beside(config.StateFile), review?.Open(), log);
+refusals.Retain(config.Sources.Select(s => s.Name));            // forget sources taken out of the settings
+try { Read(source); refusals.Readable(source.Name); }
+catch (Exception error) when (AccessRefusal.Reason(error, graph.Explain(error, scopes)) is { } why)
+{
+    refusals.Refused(source.Name, why, what: "the page's folder");   // skipped; the run carries on and stamps "checked"
+}
+```
+
+- **`Refused(name, reason, what, fix)`**: the first time, a log line (`name: access refused, skipped: reason`) and one
+  item, **queue source `access`, type `refused`** (so one `[guide]` key, `access/refused` or `access`, covers every
+  tool's), fields `title` ("<tool>: can't read <what>"), `tool`, `name`, `reason`, `since`, `fix`. Later calls log at
+  most hourly (`still refused (since ...)`) and **never raise it again until the source has read again**, even if the
+  person has cleared the item. Returns true for a new refusal.
+- **`Readable(name)`** after a source is read: its item cleared, it's forgotten (a later refusal raises a new item).
+  **`Retain(names)`** forgets the sources no longer in the settings and clears their items. `IsRefused`, `Names`.
+- **What it remembers** is `access-refused.json` beside the tool's state file (`Beside`): `{"refused": {name: {since,
+  reason, what, raised, logged}}}`, written through `AtomicFile`. **It never throws** for the queue or that file: a
+  problem is logged and the item tried again next time. With no `[review]` (queue null) it only logs.
+- **The tool decides what's refused** (`AccessRefusal.Reason` for a Graph call; a notebook missing from those shared
+  with you) and keeps the rest of its run as it was, writing its `checked` stamp, so a watchdog sees a run.
 
 The tests check ids and the file's bytes against values computed by Python (pinned, so they run on CI) and, where Python and a win-background checkout are found (`REVIEW_QUEUE_PYTHON`, `WIN_BACKGROUND_SRC`, or the usual places), against a Python implementation of the same format (`tests/ReviewQueue.Tests/reference_queue.py`): each reads and rewrites the other's file byte for byte, they take each other's lock, and they write at the same moment without losing an item.
 

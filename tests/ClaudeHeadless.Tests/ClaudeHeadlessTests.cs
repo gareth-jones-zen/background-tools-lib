@@ -310,6 +310,56 @@ public class RunnerTests : IDisposable
         Assert.Equal(Path.Combine(bin, "claude.EXE"), ClaudeRunner.Which("claude", Env));
     }
 
+    // npm's shim for Claude Code, as installed on 2 Dec 2026, word for word.
+    private const string Shim = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"
+                                + "\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n";
+
+    private const string ShimPath = @"C:\Users\x\AppData\Roaming\npm\claude.cmd";
+    private const string ShimExe = @"C:\Users\x\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+
+    [Fact]
+    public void Npms_shim_is_taken_through_to_the_exe_it_runs() =>
+        Assert.Equal(ShimExe, NpmShim.Behind(ShimPath, _ => Shim, path => path == ShimExe));
+
+    [Fact]
+    public void While_an_update_has_removed_the_exe_there_is_no_claude_yet()
+    {
+        // 2 Dec 2026, 15:39: the shim was there and its exe wasn't, and cmd.exe said
+        // '"...\npm\\node_modules\@anthropic-ai\claude-code\bin\claude.exe"' is not recognized. Now the shim isn't run.
+        Assert.Null(NpmShim.Behind(ShimPath, _ => Shim, _ => false));
+        Assert.Null(NpmShim.Behind(ShimPath, _ => null, _ => true));   // the shim itself being replaced
+    }
+
+    [Fact]
+    public void An_exe_on_the_path_or_a_shim_of_another_shape_is_run_as_found()
+    {
+        Assert.Equal(@"C:\tools\claude.exe", NpmShim.Behind(@"C:\tools\claude.exe", _ => throw new InvalidOperationException(), _ => false));
+        const string Node = "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
+        Assert.Equal(ShimPath, NpmShim.Behind(ShimPath, _ => Node, _ => false));
+    }
+
+    [Fact]
+    public void The_runner_waits_for_the_exe_behind_the_shim_and_then_runs_it_not_the_shim()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(home.Dir, "npm-shim")).FullName;
+        File.WriteAllText(Path.Combine(folder, "claude.cmd"), Shim);
+        var exe = Path.Combine(folder, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+        string? Env(string name) => name switch { "PATH" => folder, "PATHEXT" => ".EXE;.CMD", _ => null };
+        Assert.Null(ClaudeRunner.Which("claude", Env));
+        var waits = 0;
+        var runner = new ClaudeRunner(queue, findExe: () => ClaudeRunner.Which("claude", Env), sleep: _ =>
+        {
+            if (++waits == 2)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+                File.WriteAllText(exe, "");
+            }
+        });
+        Assert.Equal(exe, runner.Exe());
+        Assert.Equal(2, waits);
+        Assert.Equal(exe, ClaudeRunner.Which("claude", Env));
+    }
+
     [Fact]
     public void The_prompt_goes_to_a_real_process_with_windows_line_ends()
     {

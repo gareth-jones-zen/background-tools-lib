@@ -97,8 +97,17 @@ public sealed class ClaudeRunner(JobQueue? queue = null, IProcessStarter? starte
 
     /// <summary>shutil.which on Windows: each folder on the PATH, each extension in PATHEXT. (Python 3.12 and later
     /// also look in the current folder first; this doesn't, so a stray claude.cmd there can't be run.) Falls back
-    /// to npm's shim in %APPDATA%\npm, as the Python version does.</summary>
-    public static string? Which(string name, Func<string, string?> env)
+    /// to npm's shim in %APPDATA%\npm, as the Python version does.
+    /// <para><b>npm's shim is taken through to the exe it runs (Dec 2026)</b>, and while that exe is missing there's
+    /// no claude yet (null), so <see cref="Exe"/> waits for it (up to two minutes) as it does for a missing shim.
+    /// Claude Code's auto-updater rewrites the npm package, leaving the shim there and the exe under it gone for a
+    /// while; running the shim then failed a job with cmd.exe's "'"...\npm\\node_modules\...\claude.exe"' is not
+    /// recognized" (meeting-preps, 2 Dec 2026). Running the exe directly also keeps cmd.exe's own parsing away from
+    /// the arguments. See <see cref="NpmShim"/>.</para></summary>
+    public static string? Which(string name, Func<string, string?> env) =>
+        Found(name, env) is { } found ? NpmShim.Behind(found, NpmShim.Read, File.Exists) : null;
+
+    private static string? Found(string name, Func<string, string?> env)
     {
         var extensions = (env("PATHEXT") is { Length: > 0 } pathext ? pathext : ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC")
             .Split(';', StringSplitOptions.RemoveEmptyEntries);
@@ -123,6 +132,50 @@ public sealed class ClaudeRunner(JobQueue? queue = null, IProcessStarter? starte
         }
         var npm = Path.Combine(env("APPDATA") ?? "", "npm", "claude.cmd");
         return name == "claude" && File.Exists(npm) ? npm : null;
+    }
+}
+
+/// <summary>npm's <c>.cmd</c> shim for a package's exe. Its last line runs
+/// <c>"%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*</c> (%dp0% is the shim's own folder, ending in a
+/// backslash, so the path cmd.exe reports has a harmless doubled one). Moved here from meeting-preps 1.14.0's
+/// ClaudeExe.</summary>
+public static partial class NpmShim
+{
+    [System.Text.RegularExpressions.GeneratedRegex(@"""%dp0%\\*(?<path>[^""%]+\.exe)""",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex Target();
+
+    /// <summary>What to run for <paramref name="path"/>: the exe a <c>.cmd</c> shim names, if it's there; null if the
+    /// shim names one that isn't (an update in progress) or the shim can't be read just now (being replaced); the
+    /// path itself for anything else (an exe, or a shim of another shape, such as an older one run through node).</summary>
+    public static string? Behind(string path, Func<string, string?> read, Func<string, bool> exists)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(exists);
+        if (!path.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+            return path;
+        var text = read(path);
+        if (text is null)
+            return null;   // there a moment ago and unreadable now: being replaced
+        if (Target().Match(text) is not { Success: true } match)
+            return path;
+        var folder = Path.GetDirectoryName(path) ?? "";
+        var target = Path.GetFullPath(Path.Combine(folder, match.Groups["path"].Value.Replace('/', '\\')));
+        return exists(target) ? target : null;
+    }
+
+    /// <summary>The shim's text, or null if it can't be read just now.</summary>
+    public static string? Read(string path)
+    {
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }
 

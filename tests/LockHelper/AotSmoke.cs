@@ -77,6 +77,14 @@ internal static class AotSmoke
             Check(queue.Items("ev").Single()["id"]!.GetValue<string>() == "a0d27046" && queue.Items().Count == 2
                   && queue.Update("s", new JsonObject { ["title"] = "é" }, new JsonObject { ["seen"] = true }) == 1
                   && queue.Done([added]) == 1, "ReviewQueue");
+
+            // AccessRefusals: raised once, its record written and read back, cleared when readable again.
+            var refusals = new AccessRefusals("aot", AccessRefusals.Beside(Path.Combine(folder, "state.json")), queue, _ => { });
+            var reason = AccessRefusal.Reason(new GraphRequestException(HttpStatusCode.NotFound, "GET", "/shares/x", "{}")) ?? "";
+            Check(refusals.Refused("src", reason) && !refusals.Refused("src", reason) && queue.Items("access").Count == 1
+                  && refusals.IsRefused("src"), "AccessRefusals");
+            refusals.Readable("src");
+            Check(queue.Items("access").Count == 0 && !refusals.IsRefused("src"), "AccessRefusals cleared");
         }
         finally
         {
