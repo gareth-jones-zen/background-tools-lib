@@ -16,6 +16,10 @@ public static class Graph
     /// <summary>Tries per request, and per sign-in refresh.</summary>
     public const int Retries = 3;
 
+    /// <summary>The longest wait between tries, whatever Graph's Retry-After asks for: a longer throttle fails the
+    /// call after its tries (and WinBackground's Settle holds it just after waking) rather than blocking a run.</summary>
+    public static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(60);
+
     /// <summary>A call slower than this is logged.</summary>
     public static readonly TimeSpan Slow = TimeSpan.FromSeconds(15);
 

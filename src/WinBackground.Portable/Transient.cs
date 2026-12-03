@@ -21,12 +21,16 @@ public enum TransientKind
 
     /// <summary>A sign-in that didn't go through (<see cref="ISignInFailure"/>).</summary>
     SignIn,
+
+    /// <summary>The service throttled the request (<see cref="IThrottledFailure"/> with Throttled true): Graph's 429,
+    /// or a 503 with a Retry-After.</summary>
+    Throttled,
 }
 
 /// <summary>
 /// Whether a failure is the kind that goes away by itself a minute later, as so many do just after a laptop wakes or
 /// someone logs on: the network, Edge, a file lock, a sign-in. Used by <c>Settle</c> to retry those quietly in the
-/// first minutes after a wake.
+/// first minutes after a wake. A throttle from Graph counts too: every tool runs at once on a wake.
 /// <para>The exception and everything inside it (inner exceptions, an AggregateException's list) are looked at, so a
 /// tool's own wrapper round a network error still counts. <b>Never transient</b>: anything marked
 /// <see cref="IDeliveryUnknown"/> anywhere in the chain (a write that may have reached Microsoft or People First is
@@ -68,13 +72,14 @@ public static class Transient
         return TransientKind.None;
     }
 
-    /// <summary>The kind in words for a log line: "network", "not ready", "file lock", "sign-in", or "".</summary>
+    /// <summary>The kind in words for a log line: "network", "not ready", "file lock", "sign-in", "throttled", or "".</summary>
     public static string Describe(TransientKind kind) => kind switch
     {
         TransientKind.Network => "network",
         TransientKind.NotReady => "not ready",
         TransientKind.FileLock => "file lock",
         TransientKind.SignIn => "sign-in",
+        TransientKind.Throttled => "throttled",
         _ => "",
     };
 
@@ -88,6 +93,8 @@ public static class Transient
             return TransientKind.SignIn;
         if (e is ITransientFailure)
             return TransientKind.NotReady;
+        if (e is IThrottledFailure { Throttled: true })
+            return TransientKind.Throttled;
         if (e is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError })
             return TransientKind.Network;
         if (e is SocketException)

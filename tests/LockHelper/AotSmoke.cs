@@ -13,7 +13,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -164,6 +164,27 @@ internal static class AotSmoke
         var settled = Settle.Run(() => ++tries == 1 ? throw new HttpRequestException(HttpRequestError.NameResolutionError, "no DNS") : "ok", null,
             new SettleOptions { Settling = settling, Window = TimeSpan.FromMinutes(5), Delay = (w, _) => { now += w; return Task.CompletedTask; } });
         Check(settled == "ok" && tries == 2 && settling.Within(TimeSpan.FromMinutes(5)) && !Transient.Is(new FormatException()), "Settle");
+        // 3 Dec 2026: Graph's throttling. A 429 with an hour's Retry-After is waited a minute a try, then thrown as a
+        // throttle, which Settle holds just after the wake and retries.
+        var waits = new List<TimeSpan>();
+        var throttled = new GraphClient(new GraphClientOptions { Log = _ => { } }, new Throttling(),
+            token: (_, _) => Task.FromResult("t"), delay: (w, _) => { waits.Add(w); return Task.CompletedTask; });
+        GraphRequestException? throttle = null;
+        try
+        {
+            await throttled.GetAsync("/me/calendarView");
+        }
+        catch (GraphRequestException error)
+        {
+            throttle = error;
+        }
+        now = wake.AddSeconds(20);
+        tries = 0;
+        var heldThrottle = Settle.Run(() => ++tries == 1 ? throw throttle! : "ok", null,
+            new SettleOptions { Settling = settling, Window = TimeSpan.FromMinutes(5), Delay = (w, _) => { now += w; return Task.CompletedTask; } });
+        Check(throttle is { Throttled: true, RetryAfter.TotalSeconds: 3600 } && waits.Count == 2 && waits.All(w => w == Graph.MaxRetryAfter)
+              && Transient.Kind(throttle) == TransientKind.Throttled && Transient.Describe(TransientKind.Throttled) == "throttled"
+              && heldThrottle == "ok" && tries == 2, "Graph throttling");
         var quietFolder = Directory.CreateTempSubdirectory("aot-quiet-").FullName;
         try
         {
@@ -229,5 +250,19 @@ internal static class AotSmoke
             Task.FromResult(request.Method == HttpMethod.Post
                 ? new HttpResponseMessage(HttpStatusCode.Created) { Content = new ByteArrayContent([1, 2, 3]) }
                 : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"id\": \"1\"}") });
+    }
+
+    /// <summary>Graph throttling every request, asking for an hour.</summary>
+    private sealed class Throttling : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            var reply = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("{\"error\":{\"code\":\"ApplicationThrottled\"}}"),
+            };
+            reply.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(1));
+            return Task.FromResult(reply);
+        }
     }
 }

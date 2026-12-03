@@ -27,15 +27,29 @@ public sealed class SignInNeededException : Exception, WinBackground.ISignInFail
     public PermissionProblem? Problem { get; }
 }
 
-/// <summary>Graph answered with an error status that wasn't worth retrying, or kept failing.</summary>
-public sealed class GraphRequestException(HttpStatusCode status, string method, string url, string body)
-    : Exception($"Graph {(int)status} {status} for {method} {Shorten(url)}: {Shorten(body, 300)}")
+/// <summary>Graph answered with an error status that wasn't worth retrying, or kept failing. A throttle (a 429, or a
+/// 503 with a Retry-After) is <see cref="Throttled"/>, which WinBackground's Settle holds just after waking
+/// (<see cref="WinBackground.IThrottledFailure"/>); any other status isn't.</summary>
+public sealed class GraphRequestException(HttpStatusCode status, string method, string url, string body, TimeSpan? retryAfter = null)
+    : Exception($"Graph {(int)status} {status} for {method} {Shorten(url)}: {Shorten(body, 300)}"), WinBackground.IThrottledFailure
 {
     private JsonObject? error;
     private bool parsed;
 
     public HttpStatusCode Status { get; } = status;
     public string Body { get; } = body;
+
+    /// <summary>The wait Graph's Retry-After asked for on the last answer (a date given as the time until it, never
+    /// below zero), uncapped; null when it sent none.</summary>
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+
+    /// <summary>Graph was throttling: a 429 (Too Many Requests), or a 503 that came with a Retry-After. Nothing was
+    /// done, and the same call usually works a minute later.</summary>
+    public bool Throttled => IsThrottle(Status, RetryAfter);
+
+    /// <summary>Whether an answer is a throttle: a 429, or a 503 with a Retry-After.</summary>
+    public static bool IsThrottle(HttpStatusCode status, TimeSpan? retryAfter) =>
+        status == HttpStatusCode.TooManyRequests || status == HttpStatusCode.ServiceUnavailable && retryAfter is not null;
 
     /// <summary>The method and the url as sent.</summary>
     public string Method { get; } = method;

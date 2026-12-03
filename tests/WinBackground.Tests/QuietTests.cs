@@ -43,6 +43,15 @@ public class QuietTests : IDisposable
 
     private sealed class MayHaveGone(string message, Exception inner) : Exception(message, inner), IDeliveryUnknown;
 
+    private sealed class Throttle(bool throttled) : Exception("throttled? " + throttled), IThrottledFailure
+    {
+        public bool Throttled { get; } = throttled;
+    }
+
+    private static M365Graph.GraphRequestException Graph429() =>
+        new(System.Net.HttpStatusCode.TooManyRequests, "GET", "https://graph.microsoft.com/v1.0/me/calendarView",
+            "{\"error\":{\"code\":\"ApplicationThrottled\"}}");
+
     /// <summary>A clock that moves on by each wait Settle asks for, and records the waits.</summary>
     private sealed class Clock(DateTime start)
     {
@@ -204,7 +213,16 @@ public class QuietTests : IDisposable
         // 30 Nov 09:08, 1 Dec 07:15, 2 Dec 08:44: People First's sign-in; 30 Nov 12:35: no cached sign-in
         { new SignInFailed("People First didn't finish signing in within 3 minutes."), TransientKind.SignIn },
         { new SignInFailed("No cached sign-in for Mail.ReadWrite, or it has expired."), TransientKind.SignIn },
+        // 3 Dec: calendar-bank-holidays, Graph's 429 ApplicationThrottled on /me/calendarView just after waking
+        { Graph429(), TransientKind.Throttled },
+        { new Throttle(true), TransientKind.Throttled },
+        { new InvalidOperationException("bank holidays failed", Graph429()), TransientKind.Throttled },
         // never
+        { new Throttle(false), TransientKind.None },
+        { new M365Graph.GraphRequestException(System.Net.HttpStatusCode.ServiceUnavailable, "GET", "/me", "busy"), TransientKind.None },
+        { new M365Graph.GraphRequestException(System.Net.HttpStatusCode.InternalServerError, "GET", "/me", "{}"), TransientKind.None },
+        { new M365Graph.GraphRequestException(System.Net.HttpStatusCode.Forbidden, "GET", "/me", "{}"), TransientKind.None },
+        { new MayHaveGone("No answer to POST /me/events", Graph429()), TransientKind.None },
         { new MayHaveGone("No answer to POST /me/events", new HttpRequestException(HttpRequestError.ConnectionError, "reset")), TransientKind.None },
         { new HttpRequestException("403 Forbidden", null, System.Net.HttpStatusCode.Forbidden), TransientKind.None },
         { new FormatException("tool.toml: unknown setting"), TransientKind.None },
@@ -246,6 +264,50 @@ public class QuietTests : IDisposable
         Assert.Equal(2, log.Count);
         Assert.Contains("settle: held, not notified: sync failed 40 s after waking (sign-in: SignInFailed:", log[0]);
         Assert.Contains("worked on try 2, 55 s after waking", log[1]);
+    }
+
+    [Fact]
+    public async Task Graph_throttling_just_after_waking_is_held_and_retried_then_fine()
+    {
+        // 3 Dec: calendar-bank-holidays a few seconds after the wake; Graph's own three tries (about 15 s) still got
+        // 429, and the run failed. Its next run worked.
+        var clock = new Clock(Wake.AddSeconds(20));
+        var (settling, _) = Make(clock, Wake);
+        var log = new List<string>();
+        var tries = 0;
+        var options = new SettleOptions { Settling = settling, Window = TimeSpan.FromMinutes(5), Delay = clock.Delay, What = "bank holidays" };
+        var result = await Settle.RunAsync(() => ++tries <= 2 ? throw Graph429() : Task.FromResult("synced"), log.Add, options);
+        Assert.Equal("synced", result);
+        Assert.Equal(3, tries);
+        Assert.Equal([TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30)], clock.Waits);
+        Assert.Contains("settle: held, not notified: bank holidays failed 20 s after waking (throttled: GraphRequestException: Graph 429", log[0]);
+        Assert.Contains("worked on try 3", log[^1]);
+    }
+
+    [Fact]
+    public async Task Graph_throttling_outside_the_window_fails_at_once_as_before()
+    {
+        var clock = new Clock(Wake.AddMinutes(20));
+        var (settling, _) = Make(clock, Wake);
+        var log = new List<string>();
+        var error = await Assert.ThrowsAsync<M365Graph.GraphRequestException>(() =>
+            Settle.RunAsync<int>(() => throw Graph429(), log.Add, Options(settling, clock)));
+        Assert.True(error.Throttled);
+        Assert.Empty(clock.Waits);
+        Assert.Empty(log);
+        Assert.Equal("", Settle.Note(error));
+    }
+
+    [Fact]
+    public void Hold_holds_a_throttle_inside_the_window_only()
+    {
+        var clock = new Clock(Wake.AddSeconds(30));
+        var (settling, _) = Make(clock, Wake);
+        var options = Options(settling, clock);
+        Assert.True(Settle.Hold(Graph429(), null, options));
+        Assert.False(Settle.Hold(new Throttle(false), null, options));
+        clock.Now = Wake.AddMinutes(20);
+        Assert.False(Settle.Hold(Graph429(), null, options));
     }
 
     [Fact]

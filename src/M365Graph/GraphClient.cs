@@ -295,7 +295,7 @@ public sealed class GraphClient
     }
 
     /// <summary>The request, with a timeout per try, retried as the policy says (by default, from the method). A
-    /// Retry-After is honoured; otherwise 5 s, then 10 s.</summary>
+    /// Retry-After is honoured up to <see cref="Graph.MaxRetryAfter"/>; otherwise 5 s, then 10 s.</summary>
     private async Task<byte[]> SendAsync(string url, HttpMethod method, string? body, IEnumerable<string>? scopes,
         IReadOnlyDictionary<string, string>? headers, bool? interactive, GraphRetryPolicy? policy, CancellationToken cancel)
     {
@@ -332,13 +332,14 @@ public sealed class GraphClient
                 if (AlreadyDeleted(method, response.StatusCode, attempt, url))
                     return [];
                 var status = (int)response.StatusCode;
+                var asked = RetryAfter(response.Headers.RetryAfter, clock());
                 if (!policy.Statuses.Contains(status) || attempt >= policy.Tries)
                 {
                     if (!policy.ResendAfterDelivery && status >= 500)
                         throw new GraphDeliveryUnknownException(method.Method, given, response.StatusCode, Encoding.UTF8.GetString(raw));
-                    throw new GraphRequestException(response.StatusCode, method.Method, url, Encoding.UTF8.GetString(raw));
+                    throw new GraphRequestException(response.StatusCode, method.Method, url, Encoding.UTF8.GetString(raw), asked);
                 }
-                wait = RetryAfter(response) ?? TimeSpan.FromSeconds(5 * attempt);
+                wait = RetryWait(asked, attempt);
             }
             catch (Exception error) when (error is not GraphRequestException and not GraphDeliveryUnknownException
                                           && Net.IsNetworkError(error, cancel))
@@ -362,8 +363,9 @@ public sealed class GraphClient
     /// after its tries, is returned for the caller to judge, not thrown, except that a 5xx to a request the policy
     /// won't resend throws <see cref="GraphDeliveryUnknownException"/>, as does a timeout or a dropped connection
     /// after sending one (it may have been applied). Network failures are otherwise retried as the policy says, and
-    /// the last one is thrown. A Retry-After (seconds or a date) is honoured, otherwise the waits are 5 s, 10 s, 15 s
-    /// and so on. Retries are logged through the options' Log, as other calls' are.
+    /// the last one is thrown. A Retry-After (seconds or a date) is honoured up to <see cref="Graph.MaxRetryAfter"/>,
+    /// otherwise the waits are 5 s, 10 s, 15 s and so on; the reply's <see cref="GraphRawResponse.RetryAfter"/> is what
+    /// it asked for. Retries are logged through the options' Log, as other calls' are.
     /// Default policy: <see cref="GraphRetryPolicy.For"/> the method (a POST or PATCH is sent once).</para></summary>
     public async Task<GraphRawResponse> SendRawAsync(HttpMethod method, string url, byte[]? body = null, string? contentType = null,
         GraphRetryPolicy? policy = null, IEnumerable<string>? scopes = null, IReadOnlyDictionary<string, string>? headers = null,
@@ -397,13 +399,14 @@ public sealed class GraphClient
                 var status = (int)response.StatusCode;
                 if (AlreadyDeleted(method, response.StatusCode, attempt, full))
                     return new GraphRawResponse(HttpStatusCode.NoContent, [], null);
+                var asked = RetryAfter(response.Headers.RetryAfter, clock());
                 if (response.IsSuccessStatusCode || !policy.Statuses.Contains(status) || attempt >= policy.Tries)
                 {
                     if (!response.IsSuccessStatusCode && !policy.ResendAfterDelivery && status >= 500)
                         throw new GraphDeliveryUnknownException(method.Method, url, response.StatusCode, Encoding.UTF8.GetString(raw));
-                    return new GraphRawResponse(response.StatusCode, raw, ContentTypeOf(response));
+                    return new GraphRawResponse(response.StatusCode, raw, ContentTypeOf(response)) { RetryAfter = asked };
                 }
-                wait = RetryAfter(response) ?? TimeSpan.FromSeconds(5 * attempt);
+                wait = RetryWait(asked, attempt);
             }
             catch (Exception error) when (error is not GraphDeliveryUnknownException && Net.IsNetworkError(error, cancel))
             {
@@ -431,16 +434,22 @@ public sealed class GraphClient
     private static string? ContentTypeOf(HttpResponseMessage response) =>
         response.Content.Headers.TryGetValues("Content-Type", out var values) ? string.Join(", ", values) : null;
 
-    private TimeSpan? RetryAfter(HttpResponseMessage response)
+    /// <summary>The wait a Retry-After asks for, uncapped: its seconds, or the time from now until its date (zero
+    /// for a date gone by). Null when there's none, or it didn't read.</summary>
+    internal static TimeSpan? RetryAfter(RetryConditionHeaderValue? header, DateTimeOffset now)
     {
-        var header = response.Headers.RetryAfter;
         if (header?.Delta is { } delta)
-            return delta;
+            return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
         if (header?.Date is { } date)
         {
-            var until = date - clock();
+            var until = date - now;
             return until > TimeSpan.Zero ? until : TimeSpan.Zero;
         }
         return null;
     }
+
+    /// <summary>The wait before the next try: what Graph asked for, at most <see cref="Graph.MaxRetryAfter"/>, or
+    /// 5 s times the tries so far when it asked for nothing. The number of tries stays the policy's.</summary>
+    internal static TimeSpan RetryWait(TimeSpan? asked, int attempt) =>
+        asked is { } wait ? (wait > Graph.MaxRetryAfter ? Graph.MaxRetryAfter : wait) : TimeSpan.FromSeconds(5 * attempt);
 }

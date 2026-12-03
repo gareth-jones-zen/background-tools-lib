@@ -15,6 +15,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\WinBackground\WinBackground.csproj" />
+    <!-- Graph's real GraphRequestException for the throttling cases of Transient and Settle. -->
+    <ProjectReference Include="..\..\src\M365Graph\M365Graph.csproj" />
     <!-- The child process for the cross-process lock tests, copied beside the tests. -->
     <ProjectReference Include="..\LockHelper\LockHelper.csproj" />
   </ItemGroup>

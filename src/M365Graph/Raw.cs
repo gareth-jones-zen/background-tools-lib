@@ -41,6 +41,10 @@ public sealed record GraphRetryPolicy(int Tries, IReadOnlySet<int> Statuses, boo
 public sealed record GraphRawResponse(HttpStatusCode Status, byte[] Body, string? ContentType)
 {
     public bool IsSuccess => (int)Status is >= 200 and <= 299;
+
+    /// <summary>The wait the reply's Retry-After asked for (uncapped), or null when it had none: pass it to
+    /// GraphRequestException when turning a failed reply into one, so a 503 throttle is known as one.</summary>
+    public TimeSpan? RetryAfter { get; init; }
 }
 
 /// <summary>A request that mustn't be repeated was sent, and the answer was a 5xx or never came (a timeout or a
