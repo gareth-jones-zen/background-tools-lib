@@ -31,9 +31,6 @@ public sealed class AccessRefusals
     /// <summary>The items' type: an item reads as <c>access/refused</c>.</summary>
     public const string QueueType = "refused";
 
-    /// <summary>The file name tools use beside their state file (<see cref="Beside"/>).</summary>
-    public const string FileName = "access-refused.json";
-
     /// <summary>A refusal already raised is logged again at most this often.</summary>
     public static readonly TimeSpan RepeatLogEvery = TimeSpan.FromHours(1);
 
@@ -61,9 +58,14 @@ public sealed class AccessRefusals
         this.clock = clock ?? (() => DateTime.Now);
     }
 
-    /// <summary><see cref="FileName"/> in the folder of the tool's state file.</summary>
-    public static string Beside(string toolStateFile) =>
-        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(toolStateFile)) ?? ".", FileName);
+    /// <summary><c>{tool}-access-refused.json</c> in the folder of the tool's state file. The tool's name is in it
+    /// because tools often share one state folder (the right-hand kit's %EA_LOCAL%).</summary>
+    public static string Beside(string toolStateFile, string tool)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(toolStateFile);
+        ArgumentException.ThrowIfNullOrEmpty(tool);
+        return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(toolStateFile)) ?? ".", $"{tool}-access-refused.json");
+    }
 
     /// <summary>The file it remembers refusals in.</summary>
     public string StateFile => path;

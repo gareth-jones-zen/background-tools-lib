@@ -79,7 +79,7 @@ internal static class AotSmoke
                   && queue.Done([added]) == 1, "ReviewQueue");
 
             // AccessRefusals: raised once, its record written and read back, cleared when readable again.
-            var refusals = new AccessRefusals("aot", AccessRefusals.Beside(Path.Combine(folder, "state.json")), queue, _ => { });
+            var refusals = new AccessRefusals("aot", AccessRefusals.Beside(Path.Combine(folder, "state.json"), "aot"), queue, _ => { });
             var reason = AccessRefusal.Reason(new GraphRequestException(HttpStatusCode.NotFound, "GET", "/shares/x", "{}")) ?? "";
             Check(refusals.Refused("src", reason) && !refusals.Refused("src", reason) && queue.Items("access").Count == 1
                   && refusals.IsRefused("src"), "AccessRefusals");

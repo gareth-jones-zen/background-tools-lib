@@ -12,7 +12,7 @@ public class AccessRefusalsTests
         var clock = new Clock();
         var queue = new QueueFile(folder.File("review.json"), QueueFileTests.UniqueLock(), 30, () => clock.Now);
         var log = new List<string>();
-        var refusals = new AccessRefusals("sharepoint-files", AccessRefusals.Beside(folder.File("state.json")), withQueue ? queue : null, log.Add, () => clock.Now);
+        var refusals = new AccessRefusals("sharepoint-files", AccessRefusals.Beside(folder.File("state.json"), "sharepoint-files"), withQueue ? queue : null, log.Add, () => clock.Now);
         return (refusals, queue, log, clock);
     }
 
@@ -143,6 +143,6 @@ public class AccessRefusalsTests
 
     [Fact]
     public void The_record_sits_beside_the_tools_state_file() =>
-        Assert.Equal(Path.Combine(Path.GetTempPath(), "x", "access-refused.json"),
-            AccessRefusals.Beside(Path.Combine(Path.GetTempPath(), "x", "state.json")));
+        Assert.Equal(Path.Combine(Path.GetTempPath(), "x", "onenote-sync-access-refused.json"),
+            AccessRefusals.Beside(Path.Combine(Path.GetTempPath(), "x", "state.json"), "onenote-sync"));
 }

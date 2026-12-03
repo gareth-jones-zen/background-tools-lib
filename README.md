@@ -428,7 +428,7 @@ failure, a notification or a watchdog alarm.** For a SharePoint folder, a Teams 
 person isn't (or is no longer) given access to.
 
 ```csharp
-var refusals = new AccessRefusals("sharepoint-files", AccessRefusals.Beside(config.StateFile), review?.Open(), log);
+var refusals = new AccessRefusals("sharepoint-files", AccessRefusals.Beside(config.StateFile, "sharepoint-files"), review?.Open(), log);
 refusals.Retain(config.Sources.Select(s => s.Name));            // forget sources taken out of the settings
 try { Read(source); refusals.Readable(source.Name); }
 catch (Exception error) when (AccessRefusal.Reason(error, graph.Explain(error, scopes)) is { } why)
@@ -444,7 +444,7 @@ catch (Exception error) when (AccessRefusal.Reason(error, graph.Explain(error, s
   person has cleared the item. Returns true for a new refusal.
 - **`Readable(name)`** after a source is read: its item cleared, it's forgotten (a later refusal raises a new item).
   **`Retain(names)`** forgets the sources no longer in the settings and clears their items. `IsRefused`, `Names`.
-- **What it remembers** is `access-refused.json` beside the tool's state file (`Beside`): `{"refused": {name: {since,
+- **What it remembers** is `<tool>-access-refused.json` beside the tool's state file (`Beside`; tools often share a state folder): `{"refused": {name: {since,
   reason, what, raised, logged}}}`, written through `AtomicFile`. **It never throws** for the queue or that file: a
   problem is logged and the item tried again next time. With no `[review]` (queue null) it only logs.
 - **The tool decides what's refused** (`AccessRefusal.Reason` for a Graph call; a notebook missing from those shared
