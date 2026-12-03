@@ -2,6 +2,7 @@ using WinBackground;
 
 // LockHelper hold <name>   take the lock, print "held" or "busy", then on a line from stdin:
 //                          "release" releases it and prints "released"; "exit" ends the process still holding it
+// LockHelper outlook-slot <folder>  take one of M365Graph's Outlook slots there: "held" or "busy", then as hold
 // LockHelper try <name>    exit 0 if the lock could be taken (and releases it), 1 if not
 // LockHelper async <name>  take it, hop threads with await, release, and check it's free: prints "ok" or why not
 // LockHelper echo          for Shell.Run's tests: the working folder and stdin back, odd bytes, exit 7
@@ -27,6 +28,24 @@ switch (args)
                 Environment.Exit(3);   // still holding it: Windows abandons the mutex as the process ends
                 return 3;
         }
+    }
+    case ["outlook-slot", var folder]:
+    {
+        // M365Graph's Outlook cap from another process: take a slot (3 in the folder), print "held" or "busy", then
+        // on a line from stdin: "release" gives it back and prints "released"; anything else ends the process holding it.
+        var limiter = new M365Graph.OutlookLimiter(folder) { MaxWait = TimeSpan.Zero };
+        var slot = await limiter.EnterAsync("helper");
+        Console.WriteLine(slot is null ? "busy" : "held");
+        if (slot is null)
+            return 1;
+        if (Console.ReadLine() == "release")
+        {
+            slot.Dispose();
+            Console.WriteLine("released");
+            return 0;
+        }
+        Environment.Exit(3);
+        return 3;
     }
     case ["try", var name]:
     {
@@ -54,7 +73,7 @@ switch (args)
     case ["aot-smoke"]:
         return await AotSmoke.Run();
     default:
-        Console.Error.WriteLine("usage: LockHelper hold|try|async <name>, or echo, sleep or aot-smoke");
+        Console.Error.WriteLine("usage: LockHelper hold|try|async <name>, outlook-slot <folder>, or echo, sleep or aot-smoke");
         return 2;
 }
 

@@ -185,6 +185,24 @@ internal static class AotSmoke
         Check(throttle is { Throttled: true, RetryAfter.TotalSeconds: 3600 } && waits.Count == 2 && waits.All(w => w == Graph.MaxRetryAfter)
               && Transient.Kind(throttle) == TransientKind.Throttled && Transient.Describe(TransientKind.Throttled) == "throttled"
               && heldThrottle == "ok" && tries == 2, "Graph throttling");
+        // 3 Dec 2026: the shared Outlook cap: which calls it covers, a slot file held and given back, a full set refused.
+        var slotsFolder = Directory.CreateTempSubdirectory("aot-slots-").FullName;
+        try
+        {
+            var slots = new OutlookLimiter(slotsFolder, 1) { MaxWait = TimeSpan.Zero };
+            var first = await slots.EnterAsync("smoke");
+            var second = await slots.EnterAsync("smoke");
+            first?.Dispose();
+            var third = await slots.EnterAsync("smoke");
+            third?.Dispose();
+            Check(first is not null && second is null && third is not null && OutlookLimiter.IsOutlook("/me/calendarView?x=1")
+                  && !OutlookLimiter.IsOutlook("/teams/x/channels") && OutlookLimiter.IsOutlook("/$batch", "{\"requests\":[{\"url\":\"/me/events\"}]}"),
+                "OutlookLimiter");
+        }
+        finally
+        {
+            Directory.Delete(slotsFolder, true);
+        }
         var quietFolder = Directory.CreateTempSubdirectory("aot-quiet-").FullName;
         try
         {

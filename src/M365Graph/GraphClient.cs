@@ -37,10 +37,13 @@ public sealed class GraphClient
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly Func<DateTimeOffset> clock;
 
+    private readonly OutlookLimiter limiter;
+
     public GraphClient(GraphClientOptions? options = null)
         : this(options ?? new GraphClientOptions(), SharedHttp, null, null)
     {
         rawHttp = SharedRawHttp;
+        limiter = Options.OutlookLimiter ?? OutlookLimiter.Machine;
     }
 
     /// <summary>A client whose requests all go through this handler: for a tool's adapter tests (a fake handler),
@@ -67,6 +70,7 @@ public sealed class GraphClient
         this.delay = delay ?? Task.Delay;
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         Log = options.Log ?? (text => { Console.Error.WriteLine(text); Console.Error.Flush(); });
+        limiter = options.OutlookLimiter ?? OutlookLimiter.None;
     }
 
     /// <summary>For the library's own tests: a fake HTTP client, a fake sign-in, and no real waiting.</summary>
@@ -79,6 +83,7 @@ public sealed class GraphClient
         this.delay = delay ?? Task.Delay;
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         Log = options.Log ?? (text => { Console.Error.WriteLine(text); Console.Error.Flush(); });
+        limiter = options.OutlookLimiter ?? OutlookLimiter.None;
     }
 
     public GraphClientOptions Options { get; }
@@ -304,6 +309,7 @@ public sealed class GraphClient
         if (!url.StartsWith("http", StringComparison.Ordinal))
             url = Graph.BaseUrl + url;
         var scopeList = scopes?.ToList();
+        var outlook = OutlookLimiter.IsOutlook(url, body);
         for (var attempt = 1; ; attempt++)
         {
             var token = await TokenAsync(scopeList, interactive, cancel).ConfigureAwait(false);
@@ -317,6 +323,8 @@ public sealed class GraphClient
                     (request.Content ??= new ByteArrayContent([])).Headers.TryAddWithoutValidation(name, value);
             }
 
+            // An Outlook slot for the call and the reading of its reply only: released before any wait to retry.
+            var slot = outlook ? await limiter.EnterAsync($"{method} {GraphRequestException.Shorten(url)}", Log, cancel).ConfigureAwait(false) : null;
             var started = Stopwatch.StartNew();
             TimeSpan wait;
             try
@@ -350,6 +358,10 @@ public sealed class GraphClient
                     throw;
                 wait = TimeSpan.FromSeconds(5 * attempt);
             }
+            finally
+            {
+                slot?.Dispose();
+            }
             Log($"Graph retry {attempt} in {wait.TotalSeconds:0}s: {method} {GraphRequestException.Shorten(url)}");
             await delay(wait, cancel).ConfigureAwait(false);
         }
@@ -374,6 +386,7 @@ public sealed class GraphClient
         policy ??= GraphRetryPolicy.For(method);
         var full = url.StartsWith("http", StringComparison.Ordinal) ? url : Graph.BaseUrl + url;
         var scopeList = scopes?.ToList();
+        var outlook = OutlookLimiter.IsOutlook(full, body is not null && OutlookLimiter.IsBatch(full) ? Encoding.UTF8.GetString(body) : null);
         for (var attempt = 1; ; attempt++)
         {
             var accessToken = await TokenAsync(scopeList, null, cancel).ConfigureAwait(false);
@@ -391,6 +404,7 @@ public sealed class GraphClient
                     (request.Content ??= new ByteArrayContent([])).Headers.TryAddWithoutValidation(name, value);
             }
 
+            var slot = outlook ? await limiter.EnterAsync($"{method} {GraphRequestException.Shorten(full)}", Log, cancel).ConfigureAwait(false) : null;
             TimeSpan wait;
             try
             {
@@ -415,6 +429,10 @@ public sealed class GraphClient
                 if (attempt >= policy.Tries)
                     throw;
                 wait = TimeSpan.FromSeconds(5 * attempt);
+            }
+            finally
+            {
+                slot?.Dispose();
             }
             Log($"Graph retry {attempt} in {wait.TotalSeconds:0}s: {method} {GraphRequestException.Shorten(full)}");
             await delay(wait, cancel).ConfigureAwait(false);

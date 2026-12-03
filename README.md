@@ -188,6 +188,36 @@ await foreach (var message in graph.PagesAsync("/me/messages?$top=50", ["Mail.Re
 - **IPv4 first**, through `SocketsHttpHandler.ConnectCallback`, for Graph calls and MSAL's sign-in calls alike. login.microsoftonline.com lists its IPv6 addresses first, and on a network where IPv6 to Microsoft goes nowhere, trying them in order stalled sign-ins for minutes.
 - **Typed replies through source generation**: `GetAsync(url, MyJsonContext.Default.MyType)`, as well as `JsonObject` replies. No Graph SDK.
 
+#### At most three Outlook requests in flight, across every tool (3 Dec 2026)
+
+Every tool signs in as one app and reads one mailbox, and Exchange Online allows about four concurrent requests per app
+per mailbox. On 3 Dec at 07:52 nine tools woke together and calendar-bank-holidays got `429 ApplicationThrottled` on its
+calendar reads. So `GraphClient` now takes one of **three machine-wide slots** (per Windows user) for each Outlook
+request, across all the tools' processes, and gives it back as soon as the reply has been read.
+
+- **What counts as Outlook** (`OutlookLimiter.IsOutlook(url, batchBody)`): under `/me/...`, `/users/{id}/...` or
+  `/users('{id}')/...`, a first segment of `messages`, `mailFolders`, `sendMail`, `getMailTips`, `inferenceClassification`,
+  `mailboxSettings`, `outlook`, `events`, `calendar` (so `getSchedule`), `calendars`, `calendarGroups`, `calendarView`,
+  `findMeetingTimes`, `reminderView`, `contacts` or `contactFolders`; under `/groups/{id}/...`, `events`, `calendar`,
+  `calendarView`, `conversations` or `threads`. Relative or full (an `@odata.nextLink`, v1.0 or beta), any case, the
+  query ignored. A `/$batch` counts when any request in its body would. **Not capped**: `/me` itself, Teams (chats,
+  channels, online meetings, transcripts), Drive, SharePoint, OneNote, the directory, places, subscriptions, presence.
+- **How**: a slot is a lock file, `%LOCALAPPDATA%\m365-graph\outlook-slots\slot-1.lock` to `slot-3.lock`, opened with no
+  sharing for the call. **Windows closes the handle when its process ends, however it ends**, so a run stopped at its
+  time limit never keeps a slot (a named semaphore would have; a mutex would have needed the same thread to release
+  it). Works under Native AOT; nothing is written to the files.
+- **Held only for the HTTP call and the reading of its reply**: not while the token is fetched, and never across a
+  retry's wait (a 429's `Retry-After` is waited out with the slot free).
+- **Waiting**: a request that finds all three taken looks again every 100-250 ms (random). One that waited more than
+  5 s logs `Graph: waited 7s for an Outlook slot (3 in flight across the tools): GET /me/calendarView`; after
+  **2 minutes** it logs `... going ahead without one: ...` and is sent anyway, rather than hang a run. A folder that
+  can't be used is logged once and the cap is off for that process. Cancellation is honoured while waiting.
+- **Which clients**: `new GraphClient(options)` (every tool's real client) uses `OutlookLimiter.Machine`; a client
+  made with a handler (a tool's tests) is uncapped unless `options.OutlookLimiter` names one. `OutlookLimiter.None`
+  turns it off; `new OutlookLimiter(folder, slots) { MaxWait, LogAfter, Poll }` for tests.
+- **At 2am**: `M365GRAPH_OUTLOOK_SLOTS=0` (an environment variable) turns the machine-wide cap off for any process that
+  sees it; another number changes the cap. No tool's code changes: a rebuild on this library brings it.
+
 #### A fake handler for tests, raw requests, and connect failures (13 Nov 2026)
 
 ```csharp
@@ -834,7 +864,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock and `Shell.Run` tests as another process. CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock; and Graph's throttling of 3 Dec 2026: an hour's `Retry-After` waited a minute a try, then held by `Settle`) under AOT.
+`tests/LockHelper` is a small console used by the lock, `Shell.Run` and Outlook-slot tests as another process (`outlook-slot <folder>` holds one of M365Graph's slots until told to release it or exit). CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock; and Graph's throttling of 3 Dec 2026: an hour's `Retry-After` waited a minute a try, then held by `Settle`; and the shared Outlook cap: a slot file held, refused when full, given back) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 

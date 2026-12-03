@@ -35,4 +35,9 @@ public sealed record GraphClientOptions
     /// a scheduled run doesn't read them every time. Default graph-consent-rules.json beside the token cache; "" keeps
     /// none.</summary>
     public string? ConsentRulesPath { get; init; }
+
+    /// <summary>The cap on Outlook requests in flight (<see cref="M365Graph.OutlookLimiter"/>). Null: the machine-wide
+    /// <see cref="OutlookLimiter.Machine"/> for a client made without a handler, none for one made with a handler (a
+    /// tool's tests). <see cref="OutlookLimiter.None"/> turns it off.</summary>
+    public OutlookLimiter? OutlookLimiter { get; init; }
 }
