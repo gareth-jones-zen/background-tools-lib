@@ -13,7 +13,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle), the shared Outlook cap, and a batch of GETs on two slots. Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -198,6 +198,14 @@ internal static class AotSmoke
             Check(first is not null && second is null && third is not null && OutlookLimiter.IsOutlook("/me/calendarView?x=1")
                   && !OutlookLimiter.IsOutlook("/teams/x/channels") && OutlookLimiter.IsOutlook("/$batch", "{\"requests\":[{\"url\":\"/me/events\"}]}"),
                 "OutlookLimiter");
+            // 4 Dec 2026: a batch of GETs, each Outlook request one slot: two slots, so three messages go 2 then 1, in order.
+            var many = new OutlookLimiter(slotsFolder, 2) { MaxWait = TimeSpan.FromSeconds(5) };
+            var batchHandler = new Batching();
+            var batcher = new GraphClient(new GraphClientOptions { Log = _ => { }, OutlookLimiter = many }, batchHandler,
+                token: (_, _) => Task.FromResult("t"), delay: (_, _) => Task.CompletedTask);
+            var answers = await batcher.BatchGetAsync(["/me/messages/a", "/me/messages/b", "/me/messages/c"]);
+            Check(batchHandler.Sizes.SequenceEqual([2, 1]) && answers.Count == 3 && answers.All(a => a.IsSuccess)
+                  && (string?)answers[2].Json()["id"] == "/me/messages/c", "Graph batch");
         }
         finally
         {
@@ -268,6 +276,30 @@ internal static class AotSmoke
             Task.FromResult(request.Method == HttpMethod.Post
                 ? new HttpResponseMessage(HttpStatusCode.Created) { Content = new ByteArrayContent([1, 2, 3]) }
                 : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"id\": \"1\"}") });
+    }
+
+    /// <summary>Graph's /$batch answering each request with its own url as its id; the size of each call recorded.</summary>
+    private sealed class Batching : HttpMessageHandler
+    {
+        public List<int> Sizes { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            var requests = System.Text.Json.Nodes.JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancel))!["requests"]!.AsArray();
+            Sizes.Add(requests.Count);
+            var responses = new System.Text.Json.Nodes.JsonArray();
+            foreach (var item in requests)
+                responses.Add((System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+                {
+                    ["id"] = (string?)item!["id"],
+                    ["status"] = 200,
+                    ["body"] = new System.Text.Json.Nodes.JsonObject { ["id"] = (string?)item["url"] },
+                });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(new System.Text.Json.Nodes.JsonObject { ["responses"] = responses }.ToJsonString()),
+            };
+        }
     }
 
     /// <summary>Graph throttling every request, asking for an hour.</summary>

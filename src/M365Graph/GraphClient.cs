@@ -25,7 +25,7 @@ namespace M365Graph;
 /// - A write is never resent once it may have reached Microsoft: a POST or PATCH is sent once unless the caller
 ///   says it's safe to repeat (<see cref="GraphRetryPolicy"/>).
 /// - IPv4 first (<see cref="Net"/>), which fixed sign-ins that took minutes.</summary>
-public sealed class GraphClient
+public sealed partial class GraphClient
 {
     private static readonly HttpClient SharedHttp = Net.CreateHttpClient();
     private static readonly HttpClient SharedRawHttp = Net.CreateHttpClient(Net.CreateHandler(decompress: false));
@@ -300,16 +300,17 @@ public sealed class GraphClient
     }
 
     /// <summary>The request, with a timeout per try, retried as the policy says (by default, from the method). A
-    /// Retry-After is honoured up to <see cref="Graph.MaxRetryAfter"/>; otherwise 5 s, then 10 s.</summary>
+    /// Retry-After is honoured up to <see cref="Graph.MaxRetryAfter"/>; otherwise 5 s, then 10 s. capped false: the
+    /// caller holds the Outlook slots itself (<see cref="BatchGetAsync"/>), so none is taken here.</summary>
     private async Task<byte[]> SendAsync(string url, HttpMethod method, string? body, IEnumerable<string>? scopes,
-        IReadOnlyDictionary<string, string>? headers, bool? interactive, GraphRetryPolicy? policy, CancellationToken cancel)
+        IReadOnlyDictionary<string, string>? headers, bool? interactive, GraphRetryPolicy? policy, CancellationToken cancel, bool capped = true)
     {
         policy ??= GraphRetryPolicy.For(method);
         var given = url;
         if (!url.StartsWith("http", StringComparison.Ordinal))
             url = Graph.BaseUrl + url;
         var scopeList = scopes?.ToList();
-        var outlook = OutlookLimiter.IsOutlook(url, body);
+        var outlook = capped && OutlookLimiter.IsOutlook(url, body);
         for (var attempt = 1; ; attempt++)
         {
             var token = await TokenAsync(scopeList, interactive, cancel).ConfigureAwait(false);

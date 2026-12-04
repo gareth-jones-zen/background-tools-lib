@@ -96,6 +96,33 @@ public sealed class OutlookLimiter
         }
     }
 
+    /// <summary>Up to <paramref name="most"/> slots at once, for a batch whose Outlook requests each count as one (4 Dec
+    /// 2026): waits for the first as <see cref="EnterAsync"/> does, then takes whichever others are free at that moment,
+    /// without waiting for more, so two batches never hold some slots while waiting for the rest. Dispose it when the
+    /// reply has been read. Null as for EnterAsync (no cap, a folder it can't use, or none free within
+    /// <see cref="MaxWait"/>); otherwise <see cref="OutlookSlots.Count"/> is between 1 and the smaller of most and
+    /// <see cref="Slots"/>.</summary>
+    public async Task<OutlookSlots?> EnterManyAsync(string what, int most, Action<string>? log = null, CancellationToken cancel = default)
+    {
+        if (Slots <= 0 || most <= 0)
+            return null;
+        var first = await EnterAsync(what, log, cancel).ConfigureAwait(false);
+        if (first is null)
+            return null;
+        var held = new List<IDisposable> { first };
+        try
+        {
+            while (held.Count < Math.Min(most, Slots) && TryEnter(log, out _) is { } more)
+                held.Add(more);
+        }
+        catch
+        {
+            held.ForEach(slot => slot.Dispose());
+            throw;
+        }
+        return new OutlookSlots(held);
+    }
+
     /// <summary>One look at every slot, in a random order: the first free one, or null when all are taken.
     /// unusable is true when no slot could be opened for any reason but another process holding it (logged once).</summary>
     internal IDisposable? TryEnter(Action<string>? log, out bool unusable)
@@ -290,4 +317,22 @@ public sealed class OutlookLimiter
             return false;
         }
     }
+}
+
+/// <summary>Several Outlook slots held together (<see cref="OutlookLimiter.EnterManyAsync"/>): disposing it gives every
+/// one back.</summary>
+public sealed class OutlookSlots : IDisposable
+{
+    private List<IDisposable>? held;
+
+    internal OutlookSlots(List<IDisposable> held)
+    {
+        this.held = held;
+        Count = held.Count;
+    }
+
+    /// <summary>How many slots are held: how many Outlook requests may go in one call.</summary>
+    public int Count { get; }
+
+    public void Dispose() => Interlocked.Exchange(ref held, null)?.ForEach(slot => slot.Dispose());
 }
