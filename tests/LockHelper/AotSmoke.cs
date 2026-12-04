@@ -13,7 +13,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle), the shared Outlook cap, and a batch of GETs on two slots. Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle), the shared Outlook cap, a batch of GETs on two slots, and a run that slept mid-retry settled from the wake. Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -164,6 +164,25 @@ internal static class AotSmoke
         var settled = Settle.Run(() => ++tries == 1 ? throw new HttpRequestException(HttpRequestError.NameResolutionError, "no DNS") : "ok", null,
             new SettleOptions { Settling = settling, Window = TimeSpan.FromMinutes(5), Delay = (w, _) => { now += w; return Task.CompletedTask; } });
         Check(settled == "ok" && tries == 2 && settling.Within(TimeSpan.FromMinutes(5)) && !Transient.Is(new FormatException()), "Settle");
+        // 4 Dec 2026: a run that slept 85 minutes in its wait is settled from the wake, its guard counting time awake.
+        var mono = TimeSpan.Zero;
+        using var awake = new AwakeClock(() => mono, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var slept = false;
+        tries = 0;
+        var sleptRun = Settle.Run(() => ++tries <= 2 ? throw new HttpRequestException(HttpRequestError.NameResolutionError, "no DNS") : "ok", null,
+            SettleOptions.ForRun(TimeSpan.FromMinutes(5), "run", () => awake.Elapsed, settling, (w, _) =>
+            {
+                if (!slept)
+                {
+                    slept = true;
+                    now += TimeSpan.FromMinutes(85);
+                    mono += TimeSpan.FromMinutes(85);
+                }
+                now += w;
+                mono += w;
+                return Task.CompletedTask;
+            }));
+        Check(sleptRun == "ok" && tries == 3 && awake.Sleeps == 1 && awake.Elapsed < TimeSpan.FromMinutes(2), "Settle after sleeping");
         // 3 Dec 2026: Graph's throttling. A 429 with an hour's Retry-After is waited a minute a try, then thrown as a
         // throttle, which Settle holds just after the wake and retries.
         var waits = new List<TimeSpan>();

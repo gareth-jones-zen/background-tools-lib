@@ -27,6 +27,40 @@ public sealed class SettleOptions
 
     /// <summary>The wait between tries; Task.Delay when null (tests record it instead).</summary>
     public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
+
+    /// <summary>A wait that ran on this much past what was asked was spent asleep: the machine woke at its end, so a
+    /// failure after it is settled from then, as after any wake. Default 2 minutes.</summary>
+    public TimeSpan Overslept { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>The time Task Scheduler's limit leaves the last try (and its notification): <see cref="ForRun"/> holds
+    /// nothing once this little is left.</summary>
+    public static readonly TimeSpan LastTryReserve = TimeSpan.FromMinutes(2);
+
+    /// <summary>The options for a scheduled run that Task Scheduler stops after <paramref name="taskLimit"/> (4 Dec
+    /// 2026; the tools' own RunSettle until then): no failure is held once the run has been going for
+    /// <see cref="LastTryReserve"/> less than the limit (less the next wait), so the last try and its notification
+    /// finish before the run is stopped. <b>Time asleep doesn't count</b> (<see cref="AwakeClock"/>, started here),
+    /// as it doesn't for Task Scheduler's limit: a run that slept 85 minutes in the middle of its retries (3 Dec 2026)
+    /// was taken for one about to be stopped, and a passing "no such host" on waking was notified and counted.</summary>
+    /// <param name="elapsed">The run's time so far; an <see cref="AwakeClock"/> started now when null (tests give their own).</param>
+    public static SettleOptions ForRun(TimeSpan taskLimit, string? what = "run", Func<TimeSpan>? elapsed = null, Settling? settling = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        if (elapsed is null)
+        {
+            var clock = AwakeClock.StartNew();
+            elapsed = () => clock.Elapsed;
+        }
+        var budget = taskLimit - LastTryReserve;
+        var retryEvery = new SettleOptions().RetryEvery;
+        return new SettleOptions
+        {
+            What = what,
+            Settling = settling,
+            Delay = delay,
+            Classify = error => elapsed() + retryEvery <= budget ? Transient.Kind(error) : TransientKind.None,
+        };
+    }
 }
 
 /// <summary>
@@ -64,7 +98,7 @@ public static class Settle
         var delay = options.Delay ?? Task.Delay;
         var what = string.IsNullOrWhiteSpace(options.What) ? "run" : options.What;
         SettleStart? start = null;
-        DateTime? end = null, firstFailure = null;
+        DateTime? end = null, firstFailure = null, wokeAfterWait = null;
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -88,6 +122,27 @@ public static class Settle
                     start = settling.Last(log);
                     end = settling.Ends(window, log);
                 }
+                else if (end is not { } was || now >= was)
+                {
+                    // Asleep during the retries (4 Dec 2026): the machine woke again since this window began (the
+                    // System log says so, or the last wait overran by minutes), so this failure comes just after a
+                    // wake too, and is settled from that one.
+                    SettleStart? newStart = null;
+                    DateTime? ends = null;
+                    var latest = settling.Last(log);
+                    if (latest is not null && (start is null || latest.Utc > start.Utc) && settling.Ends(window, log) is { } logged)
+                        (newStart, ends) = (latest, logged);
+                    else if (wokeAfterWait is { } woke && window > TimeSpan.Zero && now < woke + window)
+                        (newStart, ends) = (new SettleStart(woke, SettleCause.Wake), woke + window);
+                    if (newStart is not null)
+                    {
+                        log?.Invoke($"settle: the machine slept during the retries and woke at {Local(newStart.Utc)}; " +
+                                    $"settling {what} again from then");
+                        start = newStart;
+                        end = ends;
+                    }
+                }
+                wokeAfterWait = null;
                 if (start is null || end is not { } until || now >= until)
                 {
                     if (firstFailure is not null)
@@ -103,6 +158,9 @@ public static class Settle
                             $"({Transient.Describe(kind)}: {Short(error)}); trying again at {Local(now + wait)}, " +
                             $"notified only if still failing after {Local(until)}");
                 await delay(wait, cancellationToken).ConfigureAwait(false);
+                var after = settling.UtcNow;
+                if (after - now > wait + options.Overslept)
+                    wokeAfterWait = after;
             }
         }
     }
