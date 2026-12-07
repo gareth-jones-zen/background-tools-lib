@@ -25,9 +25,13 @@ internal sealed class FakeMsal : IMsalApp
     public int SilentCalls { get; private set; }
     public List<(IReadOnlyList<string> Scopes, string? Hint)> InteractiveCalls { get; } = [];
 
-    public Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel)
+    /// <summary>Whether each silent call asked for a forced refresh, in order.</summary>
+    public List<bool> Forced { get; } = [];
+
+    public Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel, bool forceRefresh = false)
     {
         SilentCalls++;
+        Forced.Add(forceRefresh);
         return Task.FromResult(Silent.Count > 0 ? Silent.Dequeue()() : null);
     }
 

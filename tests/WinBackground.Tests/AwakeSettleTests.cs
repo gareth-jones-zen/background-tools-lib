@@ -85,6 +85,39 @@ public class AwakeSettleTests
     }
 
     [Fact]
+    public void The_asleep_note_is_empty_with_no_sleep_and_says_how_long_with_one_or_two()
+    {
+        var now = TimeSpan.Zero;
+        using var clock = new AwakeClock(() => now, tick: TimeSpan.Zero);
+        now += TimeSpan.FromSeconds(12.4);
+        Assert.Equal(TimeSpan.FromSeconds(12.4), clock.Elapsed);
+        Assert.Equal("", clock.AsleepNote());   // no sleep: a done line reads as it always did
+
+        now += new TimeSpan(35, 31, 40) + AwakeClock.DefaultMaxStep;   // one sleep
+        Assert.Equal(", plus 35 h 31 min asleep", clock.AsleepNote());
+        Assert.Equal(TimeSpan.FromSeconds(27.4), clock.Elapsed);        // 15 s of the sleep counted as awake
+
+        now += TimeSpan.FromSeconds(3);
+        clock.Sample();
+        now += TimeSpan.FromMinutes(29) + AwakeClock.DefaultMaxStep;   // a second sleep adds to the first
+        Assert.Equal(", plus 36 h 0 min asleep", clock.AsleepNote());
+        Assert.Equal(2, clock.Sleeps);
+    }
+
+    [Theory]
+    [InlineData(0, "")]
+    [InlineData(-5, "")]
+    [InlineData(0.4, ", plus 1 s asleep")]
+    [InlineData(40, ", plus 40 s asleep")]
+    [InlineData(60, ", plus 1 min asleep")]
+    [InlineData(31 * 60 + 59, ", plus 31 min asleep")]
+    [InlineData(3600, ", plus 1 h 0 min asleep")]
+    [InlineData(127908, ", plus 35 h 31 min asleep")]
+    [InlineData(4 * 86400 + 7200 + 120, ", plus 98 h 2 min asleep")]
+    public void The_asleep_note_for_a_time(double seconds, string note) =>
+        Assert.Equal(note, AwakeClock.AsleepNote(TimeSpan.FromSeconds(seconds)));
+
+    [Fact]
     public async Task The_real_clock_ticks_by_itself()
     {
         using var clock = AwakeClock.StartNew();

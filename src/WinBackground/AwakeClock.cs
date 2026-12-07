@@ -72,6 +72,24 @@ public sealed class AwakeClock : IDisposable
         }
     }
 
+    /// <summary>For the end of a "took" line timed from <see cref="Elapsed"/> (7 Dec 2026): "" when the clock saw no
+    /// sleep, else ", plus 35 h 31 min asleep" (", plus 31 min asleep" under an hour, ", plus 40 s asleep" under a
+    /// minute; whole units, rounded down). A line with it is approximate: up to <see cref="MaxStep"/> of each sleep is
+    /// counted as awake.</summary>
+    public string AsleepNote() => AsleepNote(Asleep);
+
+    /// <summary>The same note for a time asleep measured elsewhere (a tool's tests give their own).</summary>
+    public static string AsleepNote(TimeSpan slept)
+    {
+        if (slept <= TimeSpan.Zero)
+            return "";
+        var hours = (long)slept.TotalHours;
+        var text = hours > 0 ? $"{hours} h {slept.Minutes} min"
+            : slept.Minutes > 0 ? $"{slept.Minutes} min"
+            : $"{Math.Max(1, slept.Seconds)} s";
+        return $", plus {text} asleep";
+    }
+
     /// <summary>Count the step since the last sample; returns the time awake so far.</summary>
     internal TimeSpan Sample()
     {

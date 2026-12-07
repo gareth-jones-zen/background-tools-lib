@@ -305,15 +305,20 @@ public sealed partial class GraphClient
     private async Task<byte[]> SendAsync(string url, HttpMethod method, string? body, IEnumerable<string>? scopes,
         IReadOnlyDictionary<string, string>? headers, bool? interactive, GraphRetryPolicy? policy, CancellationToken cancel, bool capped = true)
     {
+        CheckAddress(url);
         policy ??= GraphRetryPolicy.For(method);
         var given = url;
         if (!url.StartsWith("http", StringComparison.Ordinal))
             url = Graph.BaseUrl + url;
         var scopeList = scopes?.ToList();
         var outlook = capped && OutlookLimiter.IsOutlook(url, body);
-        for (var attempt = 1; ; attempt++)
+        string? renewed = null;                       // the token to send next, after a 401
+        GraphRequestException? unauthorised = null;   // the first 401 of this call: at most one renewal follows it
+        for (var attempt = 1; ; )
         {
-            var token = await TokenAsync(scopeList, interactive, cancel).ConfigureAwait(false);
+            var token = renewed ?? await TokenAsync(scopeList, interactive, cancel).ConfigureAwait(false);
+            renewed = null;
+            var refused = false;
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             if (body is not null)
@@ -342,13 +347,26 @@ public sealed partial class GraphClient
                     return [];
                 var status = (int)response.StatusCode;
                 var asked = RetryAfter(response.Headers.RetryAfter, clock());
-                if (!policy.Statuses.Contains(status) || attempt >= policy.Tries)
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
                 {
-                    if (!policy.ResendAfterDelivery && status >= 500)
-                        throw new GraphDeliveryUnknownException(method.Method, given, response.StatusCode, Encoding.UTF8.GetString(raw));
-                    throw new GraphRequestException(response.StatusCode, method.Method, url, Encoding.UTF8.GetString(raw), asked);
+                    // A refusal before any service saw the request, so sending it again can't apply it twice. The
+                    // second 401 of a call throws the first.
+                    if (unauthorised is not null)
+                        throw unauthorised;
+                    unauthorised = new GraphRequestException(response.StatusCode, method.Method, url, Encoding.UTF8.GetString(raw), asked);
+                    refused = true;
+                    wait = TimeSpan.Zero;
                 }
-                wait = RetryWait(asked, attempt);
+                else
+                {
+                    if (!policy.Statuses.Contains(status) || attempt >= policy.Tries)
+                    {
+                        if (!policy.ResendAfterDelivery && status >= 500)
+                            throw new GraphDeliveryUnknownException(method.Method, given, response.StatusCode, Encoding.UTF8.GetString(raw));
+                        throw new GraphRequestException(response.StatusCode, method.Method, url, Encoding.UTF8.GetString(raw), asked);
+                    }
+                    wait = RetryWait(asked, attempt);
+                }
             }
             catch (Exception error) when (error is not GraphRequestException and not GraphDeliveryUnknownException
                                           && Net.IsNetworkError(error, cancel))
@@ -363,8 +381,49 @@ public sealed partial class GraphClient
             {
                 slot?.Dispose();
             }
+            if (refused)
+            {
+                // Outside the Outlook slot. Not one of the policy's tries, and once per call.
+                renewed = await RenewAsync(scopeList, token, cancel).ConfigureAwait(false);
+                if (renewed is null)
+                    throw unauthorised!;
+                Log($"Graph 401 ({Refusal(unauthorised!.Code, unauthorised.GraphMessage)}): token renewed, sending again");
+                continue;
+            }
             Log($"Graph retry {attempt} in {wait.TotalSeconds:0}s: {method} {GraphRequestException.Shorten(url)}");
             await delay(wait, cancel).ConfigureAwait(false);
+            attempt++;
+        }
+    }
+
+    /// <summary>A new token after a 401 (7 Dec 2026), or null when there's none to be had: the sign-in's
+    /// <see cref="SignIn.RenewAsync"/>, silent and forced, never a browser. A client given a token function has
+    /// nothing to renew, so its 401 is thrown at once, as before.</summary>
+    private Task<string?> RenewAsync(List<string>? scopes, string refusedToken, CancellationToken cancel) =>
+        token is not null ? Task.FromResult<string?>(null) : signIn!.RenewAsync(Options, scopes, refusedToken, Log, cancel);
+
+    /// <summary>Graph's code and message for the "token renewed" line; "no error code" when the body has neither.</summary>
+    private static string Refusal(string? code, string? message) =>
+        (code, message) switch
+        {
+            (null, null) => "no error code",
+            (_, null) => code!,
+            (null, _) => GraphRequestException.Shorten(message!),
+            _ => $"{code}: {GraphRequestException.Shorten(message!)}",
+        };
+
+    /// <summary>Refuses an address with a control character in it (below U+0020, or U+007F) anywhere, the end
+    /// included, before anything is sent (7 Dec 2026). .NET's Uri trims one at the end and percent-encodes one in
+    /// the middle, so an id with a carriage return after it made "/me/messages/{id}" for a PATCH, which succeeded
+    /// at an address nobody asked for, and a 400 for the POST to its "/move". Spaces are left alone (a $filter has
+    /// them, and .NET encodes them). The position counts from 0.</summary>
+    internal static void CheckAddress(string url)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        for (var i = 0; i < url.Length; i++)
+        {
+            if (url[i] < ' ' || url[i] == '\u007f')
+                throw new ArgumentException($"The Graph address has a control character (U+{(int)url[i]:X4}) at position {i}: nothing was sent.", nameof(url));
         }
     }
 
@@ -384,13 +443,18 @@ public sealed partial class GraphClient
         GraphRetryPolicy? policy = null, IEnumerable<string>? scopes = null, IReadOnlyDictionary<string, string>? headers = null,
         CancellationToken cancel = default)
     {
+        CheckAddress(url);
         policy ??= GraphRetryPolicy.For(method);
         var full = url.StartsWith("http", StringComparison.Ordinal) ? url : Graph.BaseUrl + url;
         var scopeList = scopes?.ToList();
         var outlook = OutlookLimiter.IsOutlook(full, body is not null && OutlookLimiter.IsBatch(full) ? Encoding.UTF8.GetString(body) : null);
-        for (var attempt = 1; ; attempt++)
+        string? renewed = null;                 // the token to send next, after a 401
+        GraphRawResponse? unauthorised = null;  // the first 401 of this call: at most one renewal follows it
+        for (var attempt = 1; ; )
         {
-            var accessToken = await TokenAsync(scopeList, null, cancel).ConfigureAwait(false);
+            var accessToken = renewed ?? await TokenAsync(scopeList, null, cancel).ConfigureAwait(false);
+            renewed = null;
+            var refused = false;
             using var request = new HttpRequestMessage(method, full);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             if (body is not null)
@@ -415,13 +479,25 @@ public sealed partial class GraphClient
                 if (AlreadyDeleted(method, response.StatusCode, attempt, full))
                     return new GraphRawResponse(HttpStatusCode.NoContent, [], null);
                 var asked = RetryAfter(response.Headers.RetryAfter, clock());
-                if (response.IsSuccessStatusCode || !policy.Statuses.Contains(status) || attempt >= policy.Tries)
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
                 {
-                    if (!response.IsSuccessStatusCode && !policy.ResendAfterDelivery && status >= 500)
-                        throw new GraphDeliveryUnknownException(method.Method, url, response.StatusCode, Encoding.UTF8.GetString(raw));
-                    return new GraphRawResponse(response.StatusCode, raw, ContentTypeOf(response)) { RetryAfter = asked };
+                    // As SendAsync: one renewal and one more send; the second 401 of a call returns the first.
+                    if (unauthorised is not null)
+                        return unauthorised;
+                    unauthorised = new GraphRawResponse(response.StatusCode, raw, ContentTypeOf(response)) { RetryAfter = asked };
+                    refused = true;
+                    wait = TimeSpan.Zero;
                 }
-                wait = RetryWait(asked, attempt);
+                else
+                {
+                    if (response.IsSuccessStatusCode || !policy.Statuses.Contains(status) || attempt >= policy.Tries)
+                    {
+                        if (!response.IsSuccessStatusCode && !policy.ResendAfterDelivery && status >= 500)
+                            throw new GraphDeliveryUnknownException(method.Method, url, response.StatusCode, Encoding.UTF8.GetString(raw));
+                        return new GraphRawResponse(response.StatusCode, raw, ContentTypeOf(response)) { RetryAfter = asked };
+                    }
+                    wait = RetryWait(asked, attempt);
+                }
             }
             catch (Exception error) when (error is not GraphDeliveryUnknownException && Net.IsNetworkError(error, cancel))
             {
@@ -435,8 +511,18 @@ public sealed partial class GraphClient
             {
                 slot?.Dispose();
             }
+            if (refused)
+            {
+                renewed = await RenewAsync(scopeList, accessToken, cancel).ConfigureAwait(false);
+                if (renewed is null)
+                    return unauthorised!;
+                var said = new GraphRequestException(unauthorised!.Status, method.Method, full, Encoding.UTF8.GetString(unauthorised.Body));
+                Log($"Graph 401 ({Refusal(said.Code, said.GraphMessage)}): token renewed, sending again");
+                continue;
+            }
             Log($"Graph retry {attempt} in {wait.TotalSeconds:0}s: {method} {GraphRequestException.Shorten(full)}");
             await delay(wait, cancel).ConfigureAwait(false);
+            attempt++;
         }
     }
 

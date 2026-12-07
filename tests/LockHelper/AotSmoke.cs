@@ -230,6 +230,25 @@ internal static class AotSmoke
         {
             Directory.Delete(slotsFolder, true);
         }
+        // 7 Dec 2026: an address with a control character is refused before anything is sent, and the asleep note.
+        var guarded = new Fake();
+        var addressGuard = new GraphClient(new GraphClientOptions { Log = _ => { } }, guarded, token: (_, _) => Task.FromResult("t"), delay: (_, _) => Task.CompletedTask);
+        string refusedAddress;
+        try
+        {
+            await addressGuard.RequestAsync("/me/messages/AAMk\r", HttpMethod.Patch, new System.Text.Json.Nodes.JsonObject());
+            refusedAddress = "sent";
+        }
+        catch (ArgumentException error)
+        {
+            refusedAddress = error.Message;
+        }
+        Check(refusedAddress.Contains("(U+000D) at position 17: nothing was sent", StringComparison.Ordinal), "Graph address guard");
+        var napMono = TimeSpan.Zero;
+        using var napped = new AwakeClock(() => napMono, TimeSpan.Zero);
+        var noNap = napped.AsleepNote();
+        napMono += new TimeSpan(35, 31, 20) + AwakeClock.DefaultMaxStep;
+        Check(noNap.Length == 0 && napped.AsleepNote() == ", plus 35 h 31 min asleep" && napped.Elapsed == AwakeClock.DefaultMaxStep, "AwakeClock.AsleepNote");
         var quietFolder = Directory.CreateTempSubdirectory("aot-quiet-").FullName;
         try
         {

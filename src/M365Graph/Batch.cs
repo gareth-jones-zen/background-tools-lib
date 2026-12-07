@@ -57,7 +57,8 @@ public sealed partial class GraphClient
     /// <see cref="Graph.Retries"/> tries, after its Retry-After (at most <see cref="Graph.MaxRetryAfter"/>) or 5 s, 10 s;
     /// after its last try its answer is returned as it came. The whole call failing (one of those statuses, or a
     /// dropped connection) counts as a try for every request in it, and is thrown, as RequestAsync would throw it, once
-    /// one of them has had its tries. Any other failure of the call (a 400, 401 or 403) is thrown at once.</para>
+    /// one of them has had its tries. Any other failure of the call (a 400 or 403, or a 401 a new token
+    /// doesn't cure: the call is sent once more with one, as any call is) is thrown at once.</para>
     /// <para>GET only, so nothing in it can be applied twice. headers go on every request (Prefer:
     /// outlook.timezone, ConsistencyLevel). urls are relative to v1.0 ("/me/messages/AAMk...") or a full v1.0 url (an
     /// @odata.nextLink); a beta or foreign url is an ArgumentException, as a batch is v1.0's.</para></summary>
@@ -65,6 +66,8 @@ public sealed partial class GraphClient
         IReadOnlyDictionary<string, string>? headers = null, CancellationToken cancel = default)
     {
         ArgumentNullException.ThrowIfNull(urls);
+        foreach (var url in urls)
+            CheckAddress(url);
         var paths = urls.Select(BatchPath).ToList();
         var outlook = paths.Select(path => OutlookLimiter.IsOutlook(path)).ToArray();
         var results = new GraphBatchResponse?[paths.Count];

@@ -143,6 +143,14 @@ Most false alarms in a week of notifications came from runs that started as the 
     counts each step, but at most 15 seconds of one (`MaxStep`); a longer step is time asleep (standby, sleep or
     hibernate). It doesn't depend on which of Windows' clocks count which kind of sleep; off by at most 15 s a sleep,
     counted as awake, the safe side for a time limit.
+  - **`AwakeClock.AsleepNote()` (7 Dec 2026), for a tool's done line.** A done line timed with a `Stopwatch` (or a
+    wall-clock difference) counts time asleep: on 6 Dec 2026 a mail-triage run frozen by a weekend's sleep logged
+    "took 127908.8s". Time it from `Elapsed` and put `AsleepNote()` on the end: `""` when the clock saw no sleep, so
+    the line is exactly as before, else `", plus 35 h 31 min asleep"` (`", plus 31 min asleep"` under an hour,
+    `", plus 40 s asleep"` under a minute): "took 12.4s, 15 Graph calls, plus 35 h 31 min asleep". The number keeps
+    its place and format, so whatever reads the logs still works, and a line with "asleep" in it is the one to leave
+    out of timings (it's approximate by up to 15 s a sleep). `AwakeClock.AsleepNote(TimeSpan)` is the same note for a
+    time a tool's tests inject.
 - **`Settle.Hold(error, log)`**, for a watcher that keeps its own loop: true (and one "held" line) when the failure is transient and inside the window, so it isn't notified or counted and the next pass decides.
 - **`AtomicFile.Replace(temp, path, what)`** and **`AtomicFile.Write(path, bytes, what)`**: the replace retried on a sharing lock or access denied (10 tries, about 5.5 seconds), then the same exception type with "Couldn't replace C:\Users\you\AppData\Local\my-tools\state.json (my-tool's record of kept mail): access denied; another program (antivirus, OneDrive, another tool) had it open", the original inside. .NET's own "Access to the path is denied." names no file. ClaudeHeadless' job queue, ReviewQueue's queue, ActivityJournal's pruning and M365Graph's token cache use it.
 - **`FailureText.Line(error)`** for a "run failed" log line: the type and message, and for an access-denied or sharing error that names no file, where it came from: "(in MyTool.StateFiles.Save)", the first method outside System and Microsoft in the stack trace (Native AOT keeps method names unless a tool turns `StackTraceSupport` off).
@@ -269,9 +277,45 @@ on its own, because Exchange counts a batch's requests one by one against its fo
   after its `Retry-After` (at most a minute) or 5 s then 10 s, with every slot free while it waits (logged:
   `Graph retry 1 in 7s: 1 of a $batch, GET /me/messages/...`); after its last try its answer comes back as it came. The
   whole call failing (one of those statuses, or a dropped connection) is a try for every request in it, and is thrown
-  once one of them has had its three; any other failure of the call (400, 401, 403) is thrown at once.
+  once one of them has had its three; any other failure of the call (a 400 or 403, or a 401 that a new token doesn't cure) is thrown at once.
 - **Which tools**: none yet. A tool that hand-builds a `/$batch` through `RequestAsync` still takes one slot for the
   whole call (`IsOutlook(url, batchBody)`), so use `BatchGetAsync` instead.
+
+#### One fresh token after a 401, and no control characters in an address (7 Dec 2026)
+
+**A 401 gets one renewal and one more send.** A token is checked for five minutes' life and then used, and the two
+aren't atomic: a process suspended between them (calendar-work-location, asleep for 35 hours in the middle of a run on
+5 Dec 2026; mail-triage's watcher on 20 Nov) wakes and sends a token that was good when checked and is hours expired
+when it arrives. Graph answered 401 "Invalid token lifetime", which nothing retried, so the run failed and a scheduled
+one notified. Now, in every request (`RequestAsync`, `GetAsync`, `PagesAsync`, `SendRawAsync`, and a `BatchGetAsync`'s
+post), **once per call**:
+
+- On a **401** the held token for those scopes is dropped and MSAL is asked for a new one silently with force refresh
+  (`SignIn.RenewAsync`, under the sign-in's gate; if another call has already replaced the refused token, that one is
+  used and MSAL isn't asked again).
+- With a new token, one line is logged, `Graph 401 (InvalidAuthenticationToken: Invalid token lifetime.): token
+  renewed, sending again`, and **the same request is sent once more**. It isn't one of the policy's tries and has no
+  wait.
+- If there's no new token (no account, a refused or failed refresh, the network), or the second send is also a 401,
+  **the first 401 is thrown as before** (`SendRawAsync` returns it, as it returns any status). It can't loop, and **it
+  never opens a browser**, whoever is at the console.
+- **For every method.** A 401 is Graph refusing the request before any service sees it: a refusal, not a lost answer,
+  so a POST or PATCH sent again after one can't be applied twice. **A 5xx, a timeout or a dropped connection is
+  untouched: still `GraphDeliveryUnknownException` for a write, and never resent**, including when it answers the send
+  that followed a renewal.
+- A client given a token function (a tool's adapter tests) has nothing to renew: its 401 is thrown at once, as before.
+
+No tool's code changes; a tool gets it when it's built on this commit.
+
+**An address with a control character is refused before anything is sent.** `RequestAsync`, `SendRawAsync` and each
+url of a `BatchGetAsync` throw `ArgumentException("The Graph address has a control character (U+000D) at position N:
+nothing was sent.")` (N from 0) for any character below U+0020, or U+007F, anywhere in the address, **the end
+included**, before a token is asked for. On 7 Dec 2026 mail-triage was given ids from a file with CRLF line ends, each
+with a carriage return after it: .NET's `Uri` trims one at the end, so `PATCH /me/messages/{id}\r` went to
+`/me/messages/{id}` and succeeded at an address nobody asked for, and percent-encodes one in the middle, so `POST
+/me/messages/{id}\r/move` was a 400 "Invalid URL". A mistyped address must not become a different, valid one. Spaces
+are left alone (`$filter=subject eq 'x'` is legitimate and .NET encodes it). A tool that takes ids from a command line
+should still trim and check them itself (mail-triage 1.43.1 does) so its message can name the reference.
 
 #### A fake handler for tests, raw requests, and connect failures (13 Nov 2026)
 
@@ -920,7 +964,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock, `Shell.Run` and Outlook-slot tests as another process (`outlook-slot <folder>` holds one of M365Graph's slots until told to release it or exit). CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock; and Graph's throttling of 3 Dec 2026: an hour's `Retry-After` waited a minute a try, then held by `Settle`; and the shared Outlook cap: a slot file held, refused when full, given back; and a `BatchGetAsync` of three messages on two slots, sent two then one; and a run that slept 85 minutes mid-retry settled from the wake, its guard counting time awake) under AOT.
+`tests/LockHelper` is a small console used by the lock, `Shell.Run` and Outlook-slot tests as another process (`outlook-slot <folder>` holds one of M365Graph's slots until told to release it or exit). CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock; and Graph's throttling of 3 Dec 2026: an hour's `Retry-After` waited a minute a try, then held by `Settle`; and the shared Outlook cap: a slot file held, refused when full, given back; and a `BatchGetAsync` of three messages on two slots, sent two then one; and a run that slept 85 minutes mid-retry settled from the wake, its guard counting time awake; and, of 7 Dec 2026, an address with a carriage return refused with nothing sent, and `AwakeClock.AsleepNote`) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 

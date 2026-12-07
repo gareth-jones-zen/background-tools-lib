@@ -96,6 +96,50 @@ internal sealed class SignIn
         }
     }
 
+    /// <summary>A new token after Graph refused this one with a 401 (7 Dec 2026): the held token for these scopes is
+    /// dropped and MSAL is asked once, silently, with force refresh. Null when there's none to be had (no account,
+    /// a refused or failed refresh): the caller throws its 401. Never a browser, whoever is there. Under the same
+    /// gate as <see cref="TokenAsync"/>, and if another call has already replaced the refused token, that one is
+    /// returned and MSAL isn't asked again.
+    /// <para>Why: a token is checked for five minutes' life and then used, and a process suspended between the two
+    /// (a laptop asleep for 35 hours mid-run, 5 Dec 2026) wakes and sends a token hours expired.</para></summary>
+    public async Task<string?> RenewAsync(GraphClientOptions options, IEnumerable<string>? scopes, string refusedToken,
+        Action<string> log, CancellationToken cancel)
+    {
+        var wanted = (scopes?.ToList() is { Count: > 0 } named ? named : options.Scopes.ToList())
+            .Order(StringComparer.Ordinal).ToList();
+        var key = string.Join(" ", wanted);
+        await gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            if (tokens.TryGetValue(key, out var held) && held.Token != refusedToken)
+                return held.Token;
+            tokens.Remove(key);
+            AccessToken? token;
+            try
+            {
+                token = await SilentlyAsync(wanted, log, cancel, forceRefresh: true).ConfigureAwait(false);
+            }
+            catch (SilentRefusedException)
+            {
+                return null;
+            }
+            catch (Exception error) when (error is Microsoft.Identity.Client.MsalException && !cancel.IsCancellationRequested
+                                          || Net.IsNetworkError(error, cancel))
+            {
+                return null;
+            }
+            if (token is null || token.Token == refusedToken)
+                return null;
+            tokens[key] = token;
+            return token.Token;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>The exception for a silent request that can't become a browser sign-in: what Microsoft said,
     /// classified (<see cref="PermissionProblem"/>), with the tool's sign-in hint.</summary>
     internal static SignInNeededException Needed(GraphClientOptions options, IReadOnlyList<string> wanted, SilentRefusedException? refused)
@@ -153,13 +197,14 @@ internal sealed class SignIn
 
     /// <summary>Silent acquisition, retried on a dropped connection. MSAL refreshes over HTTP, and the odd connection
     /// reset from login.microsoftonline.com otherwise failed the whole run (m365-graph 0.1.2, 11 Nov 2026).</summary>
-    private async Task<AccessToken?> SilentlyAsync(IReadOnlyList<string> scopes, Action<string> log, CancellationToken cancel)
+    private async Task<AccessToken?> SilentlyAsync(IReadOnlyList<string> scopes, Action<string> log, CancellationToken cancel,
+        bool forceRefresh = false)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                return await app.Value.SilentAsync(scopes, cancel).ConfigureAwait(false);
+                return await app.Value.SilentAsync(scopes, cancel, forceRefresh).ConfigureAwait(false);
             }
             catch (Exception error) when (attempt < Graph.Retries && Net.IsNetworkError(error, cancel))
             {

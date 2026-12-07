@@ -10,8 +10,9 @@ internal interface IMsalApp
 {
     /// <summary>From the cache, refreshing if needed. Null when there's no account; <see cref="SilentRefusedException"/>
     /// when Microsoft refused (a scope never consented to, an expired sign-in). Throws on a network failure, which the
-    /// caller retries.</summary>
-    Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel);
+    /// caller retries. forceRefresh asks Microsoft for a new access token even if the cached one looks good: for a token
+    /// Graph has just refused with a 401 (7 Dec 2026).</summary>
+    Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel, bool forceRefresh = false);
 
     /// <summary>A browser sign-in.</summary>
     Task<AccessToken> InteractiveAsync(IReadOnlyList<string> scopes, string? loginHint, CancellationToken cancel);
@@ -58,7 +59,7 @@ internal sealed class MsalApp : IMsalApp
         binding.Bind(app.UserTokenCache);
     }
 
-    public async Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel)
+    public async Task<AccessToken?> SilentAsync(IReadOnlyList<string> scopes, CancellationToken cancel, bool forceRefresh = false)
     {
         var accounts = await app.GetAccountsAsync().ConfigureAwait(false);
         var account = accounts.FirstOrDefault();
@@ -66,7 +67,7 @@ internal sealed class MsalApp : IMsalApp
             return null;
         try
         {
-            var result = await app.AcquireTokenSilent(scopes, account).ExecuteAsync(cancel).ConfigureAwait(false);
+            var result = await app.AcquireTokenSilent(scopes, account).WithForceRefresh(forceRefresh).ExecuteAsync(cancel).ConfigureAwait(false);
             return new AccessToken(result.AccessToken, result.ExpiresOn);
         }
         catch (MsalUiRequiredException error)
