@@ -32,7 +32,7 @@ public class LiveTaskTests
         var user = top + @"user\";
         Assert.StartsWith(@"\right-hand-test\", top, StringComparison.Ordinal);
         var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-        var elsewhere = Directory.CreateTempSubdirectory("winbackground-live-").FullName;
+        var elsewhere = TestTemp.NewFolder("live");
         var log = new List<string>();
         ScheduledTask Subject(string owner) => new("tool", "background-tools-lib live test")
         {
@@ -84,7 +84,7 @@ public class LiveTaskTests
                 try { $s.GetFolder('\right-hand-test').DeleteFolder({{Shell.Quote(top.TrimEnd('\\').Split('\\')[^1])}}, 0) } catch { }
                 try { $f = $s.GetFolder('\right-hand-test'); if ($f.GetTasks(1).Count -eq 0 -and $f.GetFolders(0).Count -eq 0) { $s.GetFolder('\').DeleteFolder('right-hand-test', 0) } } catch { }
                 """, 120);
-            Directory.Delete(elsewhere, true);
+            TestTemp.Delete(elsewhere);
         }
     }
 }

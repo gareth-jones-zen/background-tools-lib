@@ -7,20 +7,11 @@ namespace ReviewQueue.Tests;
 
 public sealed class TempFolder : IDisposable
 {
-    public string Path { get; } = Directory.CreateTempSubdirectory("review-queue-").FullName;
+    public string Path { get; } = TestTemp.NewFolder("queue");
 
     public string File(string name = "queue.json") => System.IO.Path.Combine(Path, name);
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(Path, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(Path);
 }
 
 public class QueueFileTests

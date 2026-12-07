@@ -33,7 +33,7 @@ public class LiveEdgeTests
         // double-clicked in Explorer), Edge relaunched itself without it and the process holding the pipe exited:
         // "The DevTools connection to Edge has closed" within 200 ms. The visible cases open a window briefly.
         RequireEdge();
-        var profile = Directory.CreateTempSubdirectory("edge-devtools-test-").FullName;
+        var profile = TestTemp.NewFolder("edge");
         try
         {
             var helper = Path.Combine(AppContext.BaseDirectory, "EdgeHelper.exe");
@@ -61,7 +61,7 @@ public class LiveEdgeTests
     public async Task Edge_starts_runs_script_and_closes_cleanly_releasing_its_profile()
     {
         RequireEdge();
-        var profile = Directory.CreateTempSubdirectory("edge-devtools-test-").FullName;
+        var profile = TestTemp.NewFolder("edge");
         try
         {
             int pid;
@@ -103,7 +103,7 @@ public class LiveEdgeTests
     public async Task Edge_dies_with_the_process_that_started_it()
     {
         RequireEdge();
-        var profile = Directory.CreateTempSubdirectory("edge-devtools-test-").FullName;
+        var profile = TestTemp.NewFolder("edge");
         try
         {
             var helper = Path.Combine(AppContext.BaseDirectory, "EdgeHelper.exe");
@@ -135,7 +135,7 @@ public class LiveEdgeTests
         // with none it attaches to its parent's console. The helper runs with a hidden console of its own, launches
         // Edge told to log verbosely to stderr, then counts the characters left in that console.
         RequireEdge();
-        var profile = Directory.CreateTempSubdirectory("edge-devtools-test-").FullName;
+        var profile = TestTemp.NewFolder("edge");
         var result = Path.Combine(profile, "..", Path.GetFileName(profile) + ".result");
         try
         {
@@ -182,17 +182,9 @@ public class LiveEdgeTests
 
     private static void DeleteQuietly(string folder)
     {
-        for (var i = 0; i < 20; i++)
-        {
-            try
-            {
-                Directory.Delete(folder, true);
-                return;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Thread.Sleep(250);   // Edge's children let go of files a moment after it exits
-            }
-        }
+        if (TestTemp.Keep)
+            return;
+        for (var i = 0; i < 20 && !TestTemp.Delete(folder); i++)
+            Thread.Sleep(250);   // Edge's children let go of files a moment after it exits
     }
 }

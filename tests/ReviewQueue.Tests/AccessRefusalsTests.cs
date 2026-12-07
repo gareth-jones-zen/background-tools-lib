@@ -143,6 +143,6 @@ public class AccessRefusalsTests
 
     [Fact]
     public void The_record_sits_beside_the_tools_state_file() =>
-        Assert.Equal(Path.Combine(Path.GetTempPath(), "x", "onenote-sync-access-refused.json"),
-            AccessRefusals.Beside(Path.Combine(Path.GetTempPath(), "x", "state.json"), "onenote-sync"));
+        Assert.Equal(Path.Combine(TestTemp.RunFolder, "x", "onenote-sync-access-refused.json"),
+            AccessRefusals.Beside(Path.Combine(TestTemp.RunFolder, "x", "state.json"), "onenote-sync"));
 }

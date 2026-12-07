@@ -411,7 +411,7 @@ public class PyPathResolveTests
     [Fact]
     public void Resolve_corrects_case_and_keeps_a_missing_tail()
     {
-        var root = Path.Combine(Path.GetTempPath(), "pycompat-resolve-" + Guid.NewGuid().ToString("N"));
+        var root = TestTemp.NewFolder("resolve");
         Directory.CreateDirectory(Path.Combine(root, "Mixed Case"));
         try
         {
@@ -424,26 +424,26 @@ public class PyPathResolveTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            TestTemp.Delete(root);
         }
     }
 
     [Fact]
     public void Resolve_matches_pathlib()
     {
-        var root = Path.Combine(Path.GetTempPath(), "pycompat-resolve-" + Guid.NewGuid().ToString("N"));
+        var root = TestTemp.NewFolder("resolve");
         Directory.CreateDirectory(Path.Combine(root, "Mixed Case"));
         try
         {
             string[] paths = [root, Path.Combine(root, "mixed case", "missing", "..", "x.md"), Path.Combine(root, "MIXED CASE"),
-                Path.GetTempPath(), Path.Combine(root, "nope", "deeper", "file.toml")];
+                TestTemp.RunFolder + Path.DirectorySeparatorChar, Path.Combine(root, "nope", "deeper", "file.toml")];
             var python = PythonSays("import sys,pathlib; print('\\n'.join(str(pathlib.Path(p).resolve()) for p in sys.argv[1:]))", paths);
             Assert.SkipWhen(python is null, "python isn't here");
             Assert.Equal(python!, paths.Select(PyPath.Resolve).ToList());
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            TestTemp.Delete(root);
         }
     }
 

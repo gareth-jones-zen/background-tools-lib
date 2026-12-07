@@ -3,12 +3,12 @@ using System.Text;
 
 namespace RepoCommit.Tests;
 
-/// <summary>A new git repository in the temp folder, with an identity of its own and one first commit, deleted at the end.</summary>
+/// <summary>A new git repository under the run's folder (TestTemp), with an identity of its own and one first commit, deleted at the end.</summary>
 public sealed class TempRepo : IDisposable
 {
-    public TempRepo(string prefix = "repo-commit-")
+    public TempRepo(string label = "repo")
     {
-        Root = Directory.CreateTempSubdirectory(prefix).FullName;
+        Root = TestTemp.NewFolder(label);
         Path = System.IO.Path.Combine(Root, "repo");
         Directory.CreateDirectory(Path);
         Git("init", "-q", "-b", "main");
@@ -79,16 +79,5 @@ public sealed class TempRepo : IDisposable
         return output.Result.Replace("\r\n", "\n");
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories))
-                System.IO.File.SetAttributes(file, FileAttributes.Normal);   // git's objects are read-only
-            Directory.Delete(Root, true);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(Root);   // clears read-only first: git's objects are read-only
 }

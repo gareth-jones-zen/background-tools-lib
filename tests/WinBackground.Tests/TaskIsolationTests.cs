@@ -692,7 +692,7 @@ public class TaskScriptTests
             task.DisableScript([task.Folder, @"\"]),
             task.QueryScript(),
         ];
-        var folder = Directory.CreateTempSubdirectory("winbackground-parse-").FullName;
+        var folder = TestTemp.NewFolder("parse");
         try
         {
             for (var i = 0; i < scripts.Length; i++)
@@ -709,7 +709,7 @@ public class TaskScriptTests
         }
         finally
         {
-            Directory.Delete(folder, true);
+            TestTemp.Delete(folder);
         }
     }
 }

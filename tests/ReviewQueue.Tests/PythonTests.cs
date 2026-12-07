@@ -25,7 +25,8 @@ public class PythonTests
         var background = Environment.GetEnvironmentVariable("WIN_BACKGROUND_SRC") ?? Path.Combine(home, @"source\repos\win-background\src");
         Assert.SkipUnless(File.Exists(python), "No Python here to compare with.");
         Assert.SkipUnless(File.Exists(Path.Combine(background, "win_background", "locks.py")), "No win-background checkout here.");
-        var folder = Directory.CreateTempSubdirectory("review-queue-oracle-").FullName;   // the script's own folder: nothing else in it
+        // The script's own folder, nothing else in it; under the run's folder, so it goes when the run ends.
+        var folder = TestTemp.NewFolder("oracle");
         var script = Path.Combine(folder, "reference_queue.py");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "reference_queue.py"), script);
         return (python, background, script);

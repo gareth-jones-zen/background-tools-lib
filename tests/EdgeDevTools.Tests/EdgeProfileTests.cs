@@ -56,7 +56,7 @@ public class EdgeProfileTests
     [Fact]
     public void A_missing_or_stale_lock_file_is_not_open()
     {
-        var folder = Directory.CreateTempSubdirectory("edge-profile-test-").FullName;
+        var folder = TestTemp.NewFolder("profile");
         try
         {
             Assert.False(EdgeProfile.IsOpen(folder));
@@ -68,7 +68,7 @@ public class EdgeProfileTests
         }
         finally
         {
-            Directory.Delete(folder, true);
+            TestTemp.Delete(folder);
         }
     }
 }

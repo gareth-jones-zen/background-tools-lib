@@ -9,7 +9,7 @@ public class PortedTests
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
     internal static readonly Settings TestSettings = new(url: "https://example.people-first.com/", account: "you@example.com",
-        edgeProfile: Path.Combine(Path.GetTempPath(), "pf-test-profile"));
+        edgeProfile: Path.Combine(TestTemp.RunFolder, "pf-test-profile"));
 
     private static Api ApiOver(FakeHttp http) => new(TestSettings, "Bearer x", new HttpClient(http));
 
@@ -99,7 +99,7 @@ public class PortedTests
     [Fact]
     public void Name_is_stable_across_spellings()
     {
-        var path = Path.Combine(Path.GetTempPath(), "Profile");
+        var path = Path.Combine(TestTemp.RunFolder, "Profile");
         Assert.Equal(ProfileLock.NameFor(path), ProfileLock.NameFor(path.ToUpperInvariant()));
         Assert.StartsWith("people-first-edge-", ProfileLock.NameFor(path));
     }

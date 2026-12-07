@@ -7,20 +7,9 @@ namespace ClaudeHeadless.Tests;
 
 public sealed class TempHome : IDisposable
 {
-    public string Dir { get; } = Path.Combine(Path.GetTempPath(), "claude-headless-tests-" + Guid.NewGuid().ToString("N"));
+    public string Dir { get; } = TestTemp.NewFolder("home");
 
-    public TempHome() => Directory.CreateDirectory(Dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(Dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(Dir);
 }
 
 /// <summary>The Python tests (tests/test_queue.py), ported, and more. Expected values were printed by Python 3.14

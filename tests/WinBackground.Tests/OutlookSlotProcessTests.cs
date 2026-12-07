@@ -10,7 +10,7 @@ public sealed class OutlookSlotProcessTests : IDisposable
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-    private readonly string folder = Path.Combine(Path.GetTempPath(), "outlook-slots-" + Guid.NewGuid().ToString("N"));
+    private readonly string folder = Path.Combine(TestTemp.RunFolder, "outlook-slots-" + Guid.NewGuid().ToString("N"));
     private readonly List<Process> helpers = [];
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
@@ -105,6 +105,6 @@ public sealed class OutlookSlotProcessTests : IDisposable
             }
             helper.Dispose();
         }
-        try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
+        TestTemp.Delete(folder);
     }
 }

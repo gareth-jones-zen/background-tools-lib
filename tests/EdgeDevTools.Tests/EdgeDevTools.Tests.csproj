@@ -16,4 +16,8 @@
     <!-- The child process for "Edge dies with its parent", copied beside the tests. -->
     <ProjectReference Include="..\EdgeHelper\EdgeHelper.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The shared test temp space: a folder per run, removed at the end (README, "Test temp space"). -->
+    <Compile Include="..\Shared\TestTemp.cs" Link="TestTemp.cs" />
+  </ItemGroup>
 </Project>

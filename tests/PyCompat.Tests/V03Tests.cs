@@ -52,7 +52,7 @@ public class V03OracleTests
     [Fact]
     public void Read_text_raises_pythons_message()
     {
-        var folder = Directory.CreateTempSubdirectory("pycompat-");
+        var folder = new DirectoryInfo(TestTemp.NewFolder("text"));
         try
         {
             var path = Path.Combine(folder.FullName, "t.txt");
@@ -73,7 +73,7 @@ public class V03OracleTests
         }
         finally
         {
-            folder.Delete(true);
+            TestTemp.Delete(folder.FullName);
         }
     }
 

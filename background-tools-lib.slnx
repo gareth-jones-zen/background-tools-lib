@@ -32,6 +32,7 @@
     <Project Path="tests/PyCompat.Tests/PyCompat.Tests.csproj" />
     <Project Path="tests/RepoCommit.Tests/RepoCommit.Tests.csproj" />
     <Project Path="tests/ReviewQueue.Tests/ReviewQueue.Tests.csproj" />
+    <Project Path="tests/TestTemp.Tests/TestTemp.Tests.csproj" />
     <Project Path="tests/WinBackground.Tests/WinBackground.Tests.csproj" />
   </Folder>
 </Solution>

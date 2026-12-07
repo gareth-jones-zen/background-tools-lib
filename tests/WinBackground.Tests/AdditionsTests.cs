@@ -9,11 +9,11 @@ public class AdditionsTests : IDisposable
 {
     private static readonly string Helper = Path.Combine(AppContext.BaseDirectory, "LockHelper.exe");
     private static readonly string Emoji = char.ConvertFromUtf32(0x1F600);
-    private readonly string folder = Directory.CreateTempSubdirectory("wb-additions-").FullName;
+    private readonly string folder = TestTemp.NewFolder("additions");
 
     public void Dispose()
     {
-        try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
+        TestTemp.Delete(folder);
         GC.SuppressFinalize(this);
     }
 

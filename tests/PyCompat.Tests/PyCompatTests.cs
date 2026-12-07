@@ -35,7 +35,7 @@ public class PyStrTests
     [Fact]
     public void Text_files_as_windows_text_mode()
     {
-        var path = Path.GetTempFileName();
+        var path = TestTemp.NewFile("text.txt");
         try
         {
             PyStr.WriteText(path, "a\nb\r\n");

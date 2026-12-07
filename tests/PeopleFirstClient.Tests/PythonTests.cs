@@ -54,7 +54,8 @@ public class PythonTests
     private static Process StartOracle(string mode, params string[] more)
     {
         var (python, client, background) = Require();
-        var folder = Directory.CreateTempSubdirectory("pf-oracle-").FullName;   // the script's own folder: nothing else in it
+        // The script's own folder, nothing else in it; under the run's folder, so it goes when the run ends.
+        var folder = TestTemp.NewFolder("oracle");
         var script = Path.Combine(folder, "oracle.py");
         File.WriteAllText(script, Oracle);
         var start = new ProcessStartInfo(python)
@@ -126,7 +127,7 @@ public class PythonTests
     public async Task Python_and_dotnet_take_turns_on_the_same_profile()
     {
         Require();
-        var profile = Path.Combine(Path.GetTempPath(), "pf-interop-" + Guid.NewGuid().ToString("N"));
+        var profile = Path.Combine(TestTemp.RunFolder, "pf-interop-" + Guid.NewGuid().ToString("N"));
 
         // Python holds it: .NET waits, then times out; once Python lets go, .NET has it.
         using (var python = StartOracle("hold", profile))

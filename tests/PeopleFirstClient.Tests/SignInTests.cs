@@ -15,7 +15,7 @@ public class SignInTests
     private static readonly FakePage Picker = new(FakeBrowser.MicrosoftLogin, "Sign in to your account", Tile: FakeBrowser.TileAt, Picker: true);
 
     private static Settings NewSettings() => new(url: "https://example.people-first.com", account: "you@example.com",
-        edgeProfile: Path.Combine(Path.GetTempPath(), "pf-test-" + Guid.NewGuid().ToString("N")), signInHint: "Run sign-in at a console.");
+        edgeProfile: Path.Combine(TestTemp.RunFolder, "pf-test-" + Guid.NewGuid().ToString("N")), signInHint: "Run sign-in at a console.");
 
     private static SessionOptions Options(FakeBrowser browser, List<string>? log = null, double minutes = 3) => new()
     {
@@ -343,7 +343,7 @@ public class SignInTests
     [Fact]
     public async Task A_held_lock_for_another_profile_is_refused()
     {
-        await using var other = await ProfileLock.AcquireAsync(Path.Combine(Path.GetTempPath(), "pf-other-" + Guid.NewGuid().ToString("N")), 5, Cancel);
+        await using var other = await ProfileLock.AcquireAsync(Path.Combine(TestTemp.RunFolder, "pf-other-" + Guid.NewGuid().ToString("N")), 5, Cancel);
         await Assert.ThrowsAsync<ArgumentException>(() => Session.OpenAsync(NewSettings(), new SessionOptions { HeldLock = other }, Cancel));
     }
 

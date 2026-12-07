@@ -10,8 +10,7 @@ public class LiveTests
     {
         var source = Environment.GetEnvironmentVariable("M365GRAPH_LIVE_CACHE");
         Assert.SkipWhen(string.IsNullOrEmpty(source), "Set M365GRAPH_LIVE_CACHE to run against the real Graph.");
-        var folder = Path.Combine(Path.GetTempPath(), "m365graph-live-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
+        var folder = TestTemp.NewFolder("live");
         try
         {
             var copy = Path.Combine(folder, "msal-cache.json");
@@ -27,7 +26,7 @@ public class LiveTests
         }
         finally
         {
-            Directory.Delete(folder, recursive: true);
+            Directory.Delete(folder, recursive: true);   // a copy of a token cache: gone even with TOOL_TESTS_KEEP
         }
     }
 }

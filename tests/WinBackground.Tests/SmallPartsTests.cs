@@ -4,7 +4,7 @@ namespace WinBackground.Tests;
 /// The locks themselves are in LockTests.</summary>
 public class SmallPartsTests : IDisposable
 {
-    private readonly string folder = Path.Combine(Path.GetTempPath(), "wb-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly string folder = Path.Combine(TestTemp.RunFolder, "wb-tests-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
     {

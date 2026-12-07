@@ -905,6 +905,47 @@ source/repos/
 
 A project that references `WinBackground` has to target `net11.0-windows` too. In a GitHub workflow, check out both repositories side by side (`actions/checkout` with `path:`).
 
+## Test temp space: `tests/Shared/TestTemp.cs`
+
+**One source file every tool's test projects link, so their tests leave nothing in `%TEMP%` (7 Dec 2026).** Each run of a test assembly gets one folder, `%TEMP%\tool-tests\<test assembly name>\<yyyyMMdd-HHmmss>-<pid>\`; every folder and file a test asks for goes under it, and it's removed when the run ends. Not a library and not a package: nothing under `src\` uses it and no exe contains it.
+
+**Adopting it is one line in the test project** (the tools' `Directory.Build.props` already set `$(BackgroundToolsLib)` to this checkout):
+
+```xml
+<ItemGroup>
+  <Compile Include="$(BackgroundToolsLib)tests\Shared\TestTemp.cs" Link="TestTemp.cs" />
+</ItemGroup>
+```
+
+The file brings its own xunit v3 assembly fixture and module initialiser, and a `global using` for its namespace (`BackgroundTools.Testing`), so there's nothing else to wire up. Then the project's own temp sites move to it, and one test checks they stay moved:
+
+```csharp
+public class TempUseTests
+{
+    [Fact]
+    public void Only_TestTemp_asks_where_the_temp_folder_is() => TestTemp.AssertNoDirectTempUse(TestTemp.ProjectFolder);
+}
+```
+
+| Member | What it does |
+|---|---|
+| `TestTemp.NewFolder(string label = "")` | A new, empty folder, created: `<run>\<label>-<12 hex>`. Keep the label short (an Edge profile in it has deep paths of its own) |
+| `TestTemp.NewFile(string name)` | A path for a loose file, `<run>\files\<12 hex>-<name>`; its folder exists, the file isn't created |
+| `TestTemp.RunFolder` | This run's folder, for a path that mustn't exist yet (`Path.Combine(TestTemp.RunFolder, "x-" + guid)`) or a pure path test |
+| `TestTemp.Delete(string path)` | Deletes a folder or file: clears read-only (git's objects), removes a link or junction without following it, three tries (100 ms, 300 ms), then leaves it without an error for the end of the run. True when it's gone. Under `TOOL_TESTS_KEEP=1`, anything in the run's folder is kept |
+| `TestTemp.RealTemp` | The real `%TEMP%`, captured before the redirect (for a test that checks nothing reaches it) |
+| `TestTemp.Temp`, `TestTemp.ProcessTemp` | Where `TMP` and `TEMP` point (`<run>\temp`), and what the system says now |
+| `TestTemp.AssertNoDirectTempUse(string testProjectFolder)` | Fails if any `.cs` in the project (bin and obj aside) other than `TestTemp.cs` calls `GetTempPath`, `CreateTempSubdirectory` or `GetTempFileName`, naming file and line |
+| `TestTemp.ProjectFolder` | The test project's folder: the nearest above the test binary holding `<assembly name>.csproj` |
+
+- **`TMP` and `TEMP` point at `<run>\temp`** from before the first test, so whatever the code under test or a child process (git, Edge, Python, a helper exe) asks the system's temp folder for is in the run's folder too, and goes with it.
+- **The guard:** the assembly fixture deletes the run's folder after the last test and, if it can't, throws, naming up to ten paths left. xunit v3 reports that as a Test Assembly Cleanup Failure and the run exits non-zero. Fix the test that leaves something held; don't delete by hand.
+- **A killed run** leaves its folder; the first run of the same assembly more than 24 hours later deletes it. The sweep takes only folders directly in its own `tool-tests\<assembly name>\`, named `<yyyyMMdd-HHmmss>-<pid>`, not links, and not its own; a held one is left for the next run. It never touches anything else in `%TEMP%`, nor any other assembly's folder, nor an older layout.
+- **`TOOL_TESTS_KEEP=1`** keeps the run's folder to look at: `TestTemp.Delete` does nothing inside it, the guard is skipped, the run prints where the folder is, and a run more than a day later sweeps it.
+- **The pin.** A tool's CI checks this repo out at `BACKGROUND_TOOLS_LIB_REF`: a repo that links the file needs that at a commit that has it (this file's first commit, or later). Moving the pin also moves the library code the tool's exe is built from, so do it in a commit whose tests run against the newer library.
+- **It's internal**, so two test assemblies that both link it, one referencing the other, don't clash. Don't name a namespace `TestTemp` (inside it, `TestTemp` would mean the namespace): this repo's own tests are `BackgroundTools.Testing.Tests` for that reason.
+- **Its own tests** are `tests/TestTemp.Tests`, here once, not in each tool.
+
 ## Adopting quieter notifications (Dec 2026)
 
 **What a tool gets just by being rebuilt**, with no change of its own: every notification recorded (`NotificationRecord`); Edge launches that wait up to 2 minutes for a profile in use, and closes that return once the profile is free; the token cache's lock, its second look before "No cached sign-in" and the log line saying what it found; People First's 45-second sign-in just after a wake, and `SignInTimedOutException`; named file errors from the review queue, the activity journal, the job queue and the token cache. **A tool's own test** that expects exactly `SignInNeededException` from People First for a timeout now gets `SignInTimedOutException` (use `Assert.ThrowsAnyAsync<SignInNeededException>`, or the new type).
@@ -970,7 +1011,7 @@ dotnet test -c Release
 
 `tests/EdgeHelper` is the same for Edge: the child process for the "Edge dies with the process that started it" test, and the Native AOT check of `EdgeDevTools` and `PeopleFirstClient`, which CI publishes and runs against Edge on a throwaway profile (`smoke`: a `data:` page only, no network). Its `people-first` command is the live read-only comparison with Python; it prints only names, statuses and counts.
 
-`tests/EdgeDevTools.Tests` runs the real Edge, headless, on new empty profiles in the temp folder (skipped where Edge isn't installed). `tests/PeopleFirstClient.Tests` has the Python library's 9 tests ported, the sign-in paths against a fake browser, `PostAsync`'s answers and failures (each sent once, never resent), and two tests against Python itself (lock names, including this machine's People First profile path, and the mutex held by each side in turn), skipped unless Python and checkouts of `people-first-client` and `win-background` are found (`PEOPLE_FIRST_PYTHON`, `PEOPLE_FIRST_CLIENT_SRC`, `WIN_BACKGROUND_SRC`, or the usual places). Native AOT publishing needs the Visual Studio C++ build tools; from Git Bash, put `C:\Program Files (x86)\Microsoft Visual Studio\Installer` on the `PATH` so the SDK can find them.
+`tests/EdgeDevTools.Tests` runs the real Edge, headless, on new empty profiles in the run's test temp folder (skipped where Edge isn't installed). `tests/PeopleFirstClient.Tests` has the Python library's 9 tests ported, the sign-in paths against a fake browser, `PostAsync`'s answers and failures (each sent once, never resent), and two tests against Python itself (lock names, including this machine's People First profile path, and the mutex held by each side in turn), skipped unless Python and checkouts of `people-first-client` and `win-background` are found (`PEOPLE_FIRST_PYTHON`, `PEOPLE_FIRST_CLIENT_SRC`, `WIN_BACKGROUND_SRC`, or the usual places). Native AOT publishing needs the Visual Studio C++ build tools; from Git Bash, put `C:\Program Files (x86)\Microsoft Visual Studio\Installer` on the `PATH` so the SDK can find them.
 
 ## Licence
 

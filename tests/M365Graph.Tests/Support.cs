@@ -6,13 +6,11 @@ namespace M365Graph.Tests;
 /// <summary>A folder of its own for each test, removed afterwards.</summary>
 public abstract class Temp : IDisposable
 {
-    protected string Folder { get; } = Path.Combine(Path.GetTempPath(), "m365graph-tests-" + Guid.NewGuid().ToString("N"));
-
-    protected Temp() => Directory.CreateDirectory(Folder);
+    protected string Folder { get; } = TestTemp.NewFolder("graph");
 
     public void Dispose()
     {
-        try { Directory.Delete(Folder, recursive: true); } catch (IOException) { }
+        TestTemp.Delete(Folder);
         GC.SuppressFinalize(this);
     }
 }

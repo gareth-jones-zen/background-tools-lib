@@ -11,7 +11,7 @@ namespace WinBackground.Tests;
 public class QuietTests : IDisposable
 {
     private static readonly DateTime Wake = new(2026, 12, 2, 8, 44, 0, DateTimeKind.Utc);
-    private readonly string folder = Path.Combine(Path.GetTempPath(), "wb-quiet-" + Guid.NewGuid().ToString("N"));
+    private readonly string folder = Path.Combine(TestTemp.RunFolder, "wb-quiet-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
     {

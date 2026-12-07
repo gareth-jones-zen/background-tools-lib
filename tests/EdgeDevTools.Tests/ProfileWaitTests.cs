@@ -7,22 +7,13 @@ namespace EdgeDevTools.Tests;
 /// shared for reading only); the browser itself is a fake transport.</summary>
 public sealed class ProfileWaitTests : IDisposable
 {
-    private readonly string profile = Directory.CreateTempSubdirectory("edge-wait-test-").FullName;
+    private readonly string profile = TestTemp.NewFolder("wait");
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
     private string LockFile => Path.Combine(profile, "lockfile");
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(profile, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(profile);
 
     private FileStream HoldLockFile() => new(LockFile, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
 

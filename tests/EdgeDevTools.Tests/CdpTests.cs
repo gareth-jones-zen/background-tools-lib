@@ -108,7 +108,7 @@ public class CdpTests
         var requests = new List<EdgeRequest>();
         await using var browser = await EdgeBrowser.LaunchAsync(new EdgeLaunchOptions
         {
-            UserDataDir = Path.GetTempPath(),
+            UserDataDir = TestTemp.NewFolder("profile"),
             TransportFactory = (_, arguments) =>
             {
                 Assert.Contains("--remote-debugging-pipe", arguments);
@@ -176,7 +176,7 @@ public class CdpTests
         };
         await using var browser = await EdgeBrowser.LaunchAsync(new EdgeLaunchOptions
         {
-            UserDataDir = Path.GetTempPath(),
+            UserDataDir = TestTemp.NewFolder("profile"),
             TransportFactory = (_, _) => transport,
         }, Cancel);
         browser.NewTabWait = TimeSpan.FromSeconds(1);
@@ -192,7 +192,7 @@ public class CdpTests
         transport.Close();
         var error = await Assert.ThrowsAsync<EdgeLaunchException>(() => EdgeBrowser.LaunchAsync(new EdgeLaunchOptions
         {
-            UserDataDir = Path.GetTempPath(),
+            UserDataDir = TestTemp.NewFolder("profile"),
             TransportFactory = (_, _) => transport,
         }, Cancel));
         Assert.Contains("another Edge", error.Message);

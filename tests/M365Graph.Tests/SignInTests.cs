@@ -128,7 +128,7 @@ public class SignInTests
     [Fact]
     public void One_sign_in_per_cache_file_client_and_tenant()
     {
-        var path = Path.Combine(Path.GetTempPath(), "m365graph-shared-" + Guid.NewGuid().ToString("N"), "Cache.json");
+        var path = Path.Combine(TestTemp.NewFolder("shared"), "Cache.json");
         using var http = new HttpClient(new NoNetwork());
         var a = SignIn.For(new GraphClientOptions { CachePath = path }, http);
         var b = SignIn.For(new GraphClientOptions { CachePath = path.ToUpperInvariant() }, http);
