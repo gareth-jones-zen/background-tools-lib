@@ -162,6 +162,30 @@ public class CdpTests
     }
 
     [Fact]
+    public async Task A_new_tab_that_never_appears_says_what_timed_out()
+    {
+        // Edge answers Target.createTarget but never attaches the tab.
+        var transport = new FakeTransport
+        {
+            Answer = (method, _, _) => method switch
+            {
+                "Browser.getVersion" => "{\"product\":\"Edg/999.0\"}",
+                "Target.createTarget" => "{\"targetId\":\"T1\"}",
+                _ => "{}",
+            },
+        };
+        await using var browser = await EdgeBrowser.LaunchAsync(new EdgeLaunchOptions
+        {
+            UserDataDir = Path.GetTempPath(),
+            TransportFactory = (_, _) => transport,
+        }, Cancel);
+        browser.NewTabWait = TimeSpan.FromSeconds(1);
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => browser.NewPageAsync("https://example.com/", cancellationToken: Cancel));
+        Assert.Equal("Edge didn't open a new tab within 1 s.", error.Message);
+        Assert.IsType<TimeoutException>(error.InnerException);
+    }
+
+    [Fact]
     public async Task A_browser_that_closes_at_once_is_a_launch_failure()
     {
         var transport = new FakeTransport { Answer = (_, _, _) => null };

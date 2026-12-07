@@ -411,12 +411,25 @@ public sealed class EdgeBrowser : IAsyncDisposable
         var created = await cdp.SendAsync("Target.createTarget", w => w.WriteString("url", "about:blank"),
             cancellationToken: cancellationToken).ConfigureAwait(false);
         var targetId = Text(created, "targetId");
-        var page = await byTargetId.GetOrAdd(targetId, _ => NewWaiter()).Task
-            .WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        await page.Ready.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        EdgeTarget page;
+        try
+        {
+            page = await byTargetId.GetOrAdd(targetId, _ => NewWaiter()).Task
+                .WaitAsync(NewTabWait, cancellationToken).ConfigureAwait(false);
+            await page.Ready.WaitAsync(NewTabWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException e)
+        {
+            // .NET's own wording ("The operation has timed out.") doesn't say what did (4 Dec 2026).
+            throw new TimeoutException($"Edge didn't open a new tab within {NewTabWait.TotalSeconds:0} s.", e);
+        }
         await NavigateAsync(page, url, navigationTimeout, cancellationToken).ConfigureAwait(false);
         return page;
     }
+
+    /// <summary>How long <see cref="NewPageAsync"/> waits for Edge to attach the new tab, and again for it to be
+    /// ready. Tests shorten it.</summary>
+    internal TimeSpan NewTabWait { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Page.navigate: returns once the navigation has started (not when the page has loaded).</summary>
     public async Task NavigateAsync(EdgeTarget page, string url, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
