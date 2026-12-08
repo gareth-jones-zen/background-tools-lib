@@ -38,7 +38,11 @@ public sealed class PyRegexUnsupportedException(string pattern, string why)
 /// well-formed text) next to one may be read differently.</para></summary>
 public sealed class PyRegex
 {
-    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
+    /// <summary>Each match's time limit. It's measured on the clock, so it has to allow for a busy machine: at 2 s a simple
+    /// pattern on a short title timed out while two builds had the CPU, and stopped teams-transcripts' watcher (8 Dec
+    /// 2026). A runaway pattern still stops here rather than hanging; patterns come from settings and are checked when
+    /// they load.</summary>
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     private static readonly ConcurrentDictionary<(string, bool), PyRegex> Cache = new();
 
