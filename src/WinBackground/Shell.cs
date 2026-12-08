@@ -25,7 +25,7 @@ public sealed class ShellTimeoutException(string program, IReadOnlyList<string> 
 }
 
 /// <summary>Starting child processes without a console window flashing up.</summary>
-public static class Shell
+public static partial class Shell
 {
     private static readonly UTF8Encoding Utf8 = new(false);
 

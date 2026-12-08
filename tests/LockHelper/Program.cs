@@ -7,6 +7,8 @@ using WinBackground;
 // LockHelper async <name>  take it, hop threads with await, release, and check it's free: prints "ok" or why not
 // LockHelper echo          for Shell.Run's tests: the working folder and stdin back, odd bytes, exit 7
 // LockHelper sleep         for Shell.Run's timeout test: sleeps a minute
+// LockHelper linger <seconds> <marker>, fail-fast [args], start-detached <seconds> <marker>,
+//            start-inheriting <seconds> <marker>   for Shell.StartDetached's tests
 switch (args)
 {
     case ["hold", var name]:
@@ -70,10 +72,48 @@ switch (args)
     case ["sleep"]:
         Thread.Sleep(TimeSpan.FromMinutes(1));
         return 0;
+    case ["linger", var seconds, var marker]:
+    {
+        // For Shell.StartDetached's tests: say something, stay a while, say something more (to a pipe its starter
+        // has closed by then), then leave a marker to show it carried on to the end.
+        Console.WriteLine("lingering");
+        Thread.Sleep(TimeSpan.FromSeconds(double.Parse(seconds, System.Globalization.CultureInfo.InvariantCulture)));
+        Console.WriteLine("still here");
+        Console.Error.WriteLine("still here on stderr");
+        File.WriteAllText(marker, "done");
+        return 0;
+    }
+    case ["fail-fast", .. var said]:
+        // As a tool whose settings file is missing: a line on each stream, the arguments it was given, exit 2.
+        Console.WriteLine("usage: tool [--config CONFIG] run-queue");
+        Console.Error.WriteLine("No settings file: C:\\nowhere\\tool.toml");
+        foreach (var arg in said)
+            Console.Error.WriteLine("arg=" + arg);
+        Console.Error.WriteLine("cwd=" + Environment.CurrentDirectory);
+        return 2;
+    case ["start-detached", var seconds, var marker]:
+    {
+        // A hook that starts a lingering child the new way, then reports and ends.
+        var started = Shell.StartDetached(Environment.ProcessPath!, ["linger", seconds, marker]);
+        Console.WriteLine($"pid={started.ProcessId}");
+        Console.WriteLine(started.Describe());
+        return 0;
+    }
+    case ["start-inheriting", var seconds, var marker]:
+    {
+        // A hook that starts a lingering child as the tools did before 8 Dec 2026: Process.Start, windowless,
+        // nothing redirected, so the child inherits this process's output pipes.
+        var info = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in new[] { "linger", seconds, marker })
+            info.ArgumentList.Add(arg);
+        using var child = System.Diagnostics.Process.Start(info)!;
+        Console.WriteLine($"pid={child.Id}");
+        return 0;
+    }
     case ["aot-smoke"]:
         return await AotSmoke.Run();
     default:
-        Console.Error.WriteLine("usage: LockHelper hold|try|async <name>, outlook-slot <folder>, or echo, sleep or aot-smoke");
+        Console.Error.WriteLine("usage: LockHelper hold|try|async <name>, outlook-slot <folder>, or echo, sleep, linger, fail-fast, start-detached, start-inheriting or aot-smoke");
         return 2;
 }
 

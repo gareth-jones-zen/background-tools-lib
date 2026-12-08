@@ -42,6 +42,10 @@ internal static class AotSmoke
 
         var echo = Shell.Run(Environment.ProcessPath!, ["echo"], TimeSpan.FromSeconds(30), stdin: "x\n", utf8: true);
         Check(echo.ExitCode == 7 && echo.StandardOutput.Contains("x\n", StringComparison.Ordinal), "Shell.Run");
+        // 8 Dec 2026: StartDetached's CreateProcessW with a handle list, and its early-exit check.
+        var failed = Shell.StartDetached(Environment.ProcessPath!, ["fail-fast", "a b"]);
+        Check(failed.FailedAtStart && failed.ExitCode == 2 && failed.Describe().StartsWith(@"exited 2 at start: usage: tool", StringComparison.Ordinal)
+              && failed.Output.Contains("arg=a b\n", StringComparison.Ordinal), "Shell.StartDetached");
 
         // WinBackground v0.7: the folder, ownership, a read-only status of a made-up task in a made-up folder, and the
         // guard refusing a change before anything runs.
