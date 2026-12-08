@@ -12,6 +12,7 @@ global using BackgroundTools.Testing;
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -45,6 +46,13 @@ internal sealed class TestTemp : IDisposable
 
     /// <summary>The waits between tries at a delete (a file held for a moment by antivirus or a child process).</summary>
     private static readonly int[] RetryWaitsMs = [100, 300];
+
+    /// <summary>How long the end of the run keeps trying to remove its folder before failing: after Edge closes, its
+    /// child processes hold &lt;guid&gt;.tmp files in the run's temp folder for a second or two (8 Dec 2026).</summary>
+    public static readonly TimeSpan EndWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>The wait between the end of the run's tries.</summary>
+    public static readonly TimeSpan EndRetryEvery = TimeSpan.FromMilliseconds(250);
 
     /// <summary>The user's real temp folder, as it was before this process's TMP and TEMP were pointed away (with its
     /// trailing separator, as the system gives it).</summary>
@@ -126,7 +134,10 @@ internal sealed class TestTemp : IDisposable
     }
 
     /// <summary>The delete itself, whatever TOOL_TESTS_KEEP says (the sweep's, the fixture's and the tests' of this file).</summary>
-    internal static bool Remove(string path)
+    internal static bool Remove(string path) => Remove(path, RetryWaitsMs);
+
+    /// <summary>The delete, waiting retryWaitsMs between tries (none: one try).</summary>
+    private static bool Remove(string path, int[] retryWaitsMs)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -159,9 +170,9 @@ internal sealed class TestTemp : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                if (attempt >= RetryWaitsMs.Length)
+                if (attempt >= retryWaitsMs.Length)
                     return !File.Exists(path) && !Directory.Exists(path);
-                Thread.Sleep(RetryWaitsMs[attempt]);
+                Thread.Sleep(retryWaitsMs[attempt]);
             }
         }
     }
@@ -301,11 +312,32 @@ internal sealed class TestTemp : IDisposable
             Console.WriteLine($"{KeepVariable}=1: this run's folder is kept at {RunFolder} (a run more than a day later deletes it).");
             return;
         }
-        if (Remove(RunFolder))
-            return;
-        var left = Remaining(RunFolder);
-        throw new InvalidOperationException(
-            $"The test run couldn't remove its own folder, {RunFolder}. Still there (up to ten): {string.Join("; ", left)}. " +
+        var clock = Stopwatch.StartNew();
+        EndRun(RunFolder, EndWait, () => clock.Elapsed, Thread.Sleep, Console.WriteLine);
+    }
+
+    /// <summary>Removes the run's folder, trying again every <see cref="EndRetryEvery"/> while something still holds
+    /// it, for up to limit (by elapsed); a folder that goes at once costs no wait. When it took over a second, says
+    /// so. Throws, naming up to ten paths left, if it's still there at the limit. How long it took.</summary>
+    internal static TimeSpan EndRun(string folder, TimeSpan limit, Func<TimeSpan> elapsed, Action<TimeSpan> wait, Action<string> say)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            if (Remove(folder, []))
+            {
+                var took = elapsed();
+                if (took > TimeSpan.FromSeconds(1))
+                    say(string.Create(CultureInfo.InvariantCulture,
+                        $"TestTemp: the run's folder took {took.TotalSeconds:0.0} s to remove ({tries} tries): something still held a file in it after the last test (as Edge's child processes do for a second or two after it closes)."));
+                return took;
+            }
+            if (elapsed() >= limit)
+                break;
+            wait(EndRetryEvery);
+        }
+        var left = Remaining(folder);
+        throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+            $"The test run couldn't remove its own folder, {folder}, in {limit.TotalSeconds:0} s of trying. Still there (up to ten): {string.Join("; ", left)}. ") +
             "Something is holding it, or a test left a file it can't delete: fix the test, don't delete by hand and move on.");
     }
 }

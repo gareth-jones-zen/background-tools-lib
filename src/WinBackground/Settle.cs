@@ -39,9 +39,11 @@ public sealed class SettleOptions
     /// <summary>The options for a scheduled run that Task Scheduler stops after <paramref name="taskLimit"/> (4 Dec
     /// 2026; the tools' own RunSettle until then): no failure is held once the run has been going for
     /// <see cref="LastTryReserve"/> less than the limit (less the next wait), so the last try and its notification
-    /// finish before the run is stopped. <b>Time asleep doesn't count</b> (<see cref="AwakeClock"/>, started here),
-    /// as it doesn't for Task Scheduler's limit: a run that slept 85 minutes in the middle of its retries (3 Dec 2026)
-    /// was taken for one about to be stopped, and a passing "no such host" on waking was notified and counted.</summary>
+    /// finish before the run is stopped. <b>Time asleep doesn't count</b> (<see cref="AwakeClock"/>, started here): a
+    /// run that slept 85 minutes in the middle of its retries (3 Dec 2026) was taken for one about to be stopped, and a
+    /// passing "no such host" on waking was notified and counted. Task Scheduler's own limit isn't reliable across
+    /// sleep either way: on 4 Dec 2026 seven runs were stopped during standby, while on 5-6 Dec a frozen run was never
+    /// stopped.</summary>
     /// <param name="elapsed">The run's time so far; an <see cref="AwakeClock"/> started now when null (tests give their own).</param>
     public static SettleOptions ForRun(TimeSpan taskLimit, string? what = "run", Func<TimeSpan>? elapsed = null, Settling? settling = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null)

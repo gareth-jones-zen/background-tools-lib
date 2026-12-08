@@ -102,6 +102,106 @@ public class TestTempTests
         Assert.Equal(TestTemp.Keep, Directory.Exists(dir));
     }
 
+    /// <summary>A run's folder with a file in its temp folder held, as Edge's child processes hold &lt;guid&gt;.tmp files
+    /// after it closes; the stream to release when the time comes.</summary>
+    private static (string Folder, string File, FileStream Held) HeldRunFolder()
+    {
+        var folder = TestTemp.NewFolder("end");
+        var temp = Path.Combine(folder, "temp");
+        Directory.CreateDirectory(temp);
+        File.WriteAllText(Path.Combine(temp, "free.txt"), "goes at once");
+        var file = Path.Combine(temp, Guid.NewGuid().ToString("D") + ".tmp");
+        return (folder, file, new FileStream(file, FileMode.Create, FileAccess.ReadWrite, FileShare.None));
+    }
+
+    [Fact]
+    public void The_end_of_a_clean_run_removes_its_folder_at_once_and_says_nothing()
+    {
+        var folder = TestTemp.NewFolder("end-clean");
+        File.WriteAllText(Path.Combine(folder, "a.txt"), "a");
+        var waits = 0;
+        var said = new List<string>();
+        var took = TestTemp.EndRun(folder, TestTemp.EndWait, () => TimeSpan.Zero, _ => waits++, said.Add);
+        Assert.False(Directory.Exists(folder));
+        Assert.Equal(TimeSpan.Zero, took);
+        Assert.Equal(0, waits);
+        Assert.Empty(said);
+    }
+
+    [Fact]
+    public void A_file_held_for_two_seconds_at_the_end_no_longer_fails_the_run_and_the_wait_is_said()
+    {
+        var (folder, _, held) = HeldRunFolder();
+        var now = TimeSpan.Zero;
+        var waits = new List<TimeSpan>();
+        var said = new List<string>();
+        var took = TestTemp.EndRun(folder, TestTemp.EndWait, () => now, wait =>
+        {
+            waits.Add(wait);
+            now += wait;
+            if (now >= TimeSpan.FromSeconds(2))
+                held.Dispose();
+        }, said.Add);
+        Assert.False(Directory.Exists(folder));
+        Assert.Equal(TimeSpan.FromSeconds(2), took);
+        Assert.Equal(8, waits.Count);
+        Assert.All(waits, w => Assert.Equal(TimeSpan.FromMilliseconds(250), w));
+        Assert.Equal("TestTemp: the run's folder took 2.0 s to remove (9 tries): something still held a file in it after the " +
+            "last test (as Edge's child processes do for a second or two after it closes).", Assert.Single(said));
+    }
+
+    [Fact]
+    public void A_wait_of_a_second_or_less_at_the_end_says_nothing()
+    {
+        var (folder, _, held) = HeldRunFolder();
+        var now = TimeSpan.Zero;
+        var said = new List<string>();
+        var took = TestTemp.EndRun(folder, TestTemp.EndWait, () => now, wait =>
+        {
+            now += wait;
+            if (now >= TimeSpan.FromSeconds(1))
+                held.Dispose();
+        }, said.Add);
+        Assert.False(Directory.Exists(folder));
+        Assert.Equal(TimeSpan.FromSeconds(1), took);
+        Assert.Empty(said);
+    }
+
+    [Fact]
+    public void A_file_held_past_ten_seconds_still_fails_the_run_naming_what_is_left()
+    {
+        var (folder, file, held) = HeldRunFolder();
+        var now = TimeSpan.Zero;
+        var waits = 0;
+        var said = new List<string>();
+        var real = Stopwatch.StartNew();
+        using (held)
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                TestTemp.EndRun(folder, TestTemp.EndWait, () => now, wait => { waits++; now += wait; }, said.Add));
+            Assert.Contains($"couldn't remove its own folder, {folder}, in 10 s of trying", error.Message);
+            Assert.Contains(file, error.Message);
+            Assert.DoesNotContain("free.txt", error.Message);   // what could go, went
+            Assert.Contains("fix the test", error.Message);
+        }
+        Assert.Equal(40, waits);
+        Assert.Empty(said);
+        // Each of the end's tries is a single go, not Delete's own three (100 ms, 300 ms): 41 of those would be 16 s.
+        Assert.True(real.Elapsed < TimeSpan.FromSeconds(5), $"took {real.Elapsed}");
+        Assert.True(TestTemp.Remove(folder));
+    }
+
+    [Fact]
+    public void The_end_of_the_run_waits_on_the_real_clock_for_a_file_released_in_a_moment()
+    {
+        var (folder, _, held) = HeldRunFolder();
+        using var release = new Timer(_ => held.Dispose(), null, 500, Timeout.Infinite);
+        var clock = Stopwatch.StartNew();
+        var took = TestTemp.EndRun(folder, TestTemp.EndWait, () => clock.Elapsed, Thread.Sleep, _ => { });
+        Assert.False(Directory.Exists(folder));
+        Assert.InRange(took, TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(3));
+    }
+
     [Theory]
     [InlineData("20261205-101500-4242", true)]
     [InlineData("20261205-101500-7", true)]
