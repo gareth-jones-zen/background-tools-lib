@@ -14,6 +14,7 @@
     <Project Path="src/PyCompat/PyCompat.csproj" />
     <Project Path="src/RepoCommit/RepoCommit.csproj" />
     <Project Path="src/ReviewQueue/ReviewQueue.csproj" />
+    <Project Path="src/Tiers/Tiers.csproj" />
     <Project Path="src/WinBackground/WinBackground.csproj" />
     <Project Path="src/WinBackground.Portable/WinBackground.Portable.csproj" />
   </Folder>
@@ -33,6 +34,7 @@
     <Project Path="tests/RepoCommit.Tests/RepoCommit.Tests.csproj" />
     <Project Path="tests/ReviewQueue.Tests/ReviewQueue.Tests.csproj" />
     <Project Path="tests/TestTemp.Tests/TestTemp.Tests.csproj" />
+    <Project Path="tests/Tiers.Tests/Tiers.Tests.csproj" />
     <Project Path="tests/WinBackground.Tests/WinBackground.Tests.csproj" />
   </Folder>
 </Solution>

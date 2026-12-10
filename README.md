@@ -22,8 +22,9 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 | `src/MeetingRooms` | Meeting rooms: a `[[rooms]]` list in settings, the order rooms are tried in (preferences, floors, the smallest that seats everyone), whether a room is free, whether a room's own schedule shows a given meeting, and rooms' schedules read through free/busy (Graph's getSchedule) | Any (`net11.0`) |
 | `src/Decks` | PowerPoint decks read from their Open XML (no Office, no Open XML SDK) and written as markdown slide by slide: text in reading order, tables, chart data, SmartArt text, notes; optionally the pictures placed on slides pulled out (PNG, JPEG, GIF) and linked where they sit | Any (`net11.0`) |
 | `src/Frontmatter` | A markdown file's frontmatter, kept to the flat subset of YAML the tools' line readers understand: a value written so it reads back (quoted only when needed, single quotes, one line), a header checked line by line with the fix for each problem, a broken header repaired, and values read back. No YAML library | Any (`net11.0`) |
+| `src/Tiers` | An instruction file in tiers beside the owner's own: `X.kit.md` (a kit's base), any `X.<word>.md` (an organisation's layer), then `X.md` (the owner's additions), found in that order, read, and composed under fixed headings that say the owner's rules win; one tier comes back exactly as read | Any (`net11.0`) |
 
-Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `WinBackground.Portable`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks` and `Frontmatter` can later build for other platforms, and any of them could become a NuGet package.
+Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `WinBackground.Portable`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks`, `Frontmatter` and `Tiers` can later build for other platforms, and any of them could become a NuGet package.
 
 All the libraries are AOT- and trim-checked (`IsAotCompatible`), build with warnings as errors, and publish under Native AOT with no warnings.
 
@@ -904,6 +905,37 @@ lists, what `Value` and `List` write, YamlDotNet reads back the same; for 20,000
 passes, YamlDotNet parses to what `Read` returns, and whatever `Repair` fixes, it then parses. YamlDotNet reads `:`
 straight after a quoted list item as a map's value, so a list item starting with `:` is always quoted. A corpus of
 headers in a folder's shapes (made-up values) reads cleanly and as YAML does.
+
+### Tiers
+
+**v0.1 (10 Dec 2026).** An instruction file (a rules file, a prep prompt, a style) in up to three tiers beside the
+owner's own, so a kit can ship base rules that its updates replace while the owner's file holds only their additions.
+
+```csharp
+using BackgroundTools.Tiers;
+
+var tiers = Tiers.Read("config/rules/library.md");     // kit, layers, owner: each (Who, Path, Text)
+var text = Tiers.ReadComposed("config/rules/library.md");
+Tiers.KitPath("config/rules/library.md");              // config/rules/library.kit.md
+```
+
+| Tier | File | Whose |
+|---|---|---|
+| `kit` | `X.kit.md` | A kit's base, replaced when the kit updates |
+| a layer's word | `X.<word>.md` (the word: lower-case letters, digits, hyphens), alphabetically | An organisation's layer |
+| `owner` | `X.md` | The owner's additions: read last, and winning where they differ |
+
+- **`Find(path)`** lists the tiers that exist, in that order, without reading them; **`Read(path)`** reads them and
+  **succeeds when any one exists** (the owner's file alone, as before tiers; the kit's alone, when the owner has none),
+  else throws `FileNotFoundException` naming the owner's file; **`TryRead`** returns null instead.
+- **Never a tier:** a copy beside a file (`X.md.new`, `X.kit.md.local`), or a word that names one (`new`, `local`,
+  `old`, `bak`, `pre-tiers`), or more than one word (`X.a.b.md`), or a word with a capital.
+- **`Compose(tiers)`:** one tier is its text exactly as read (a byte order mark left off, line endings kept), so a file
+  without tiers reads as it always did. More than one: each under its heading, `## The kit's base rules`,
+  `## The organisation's rules`, `## The owner's rules: where they differ from anything above, these win. A base rule
+  named under 'Not for me' doesn't apply.`, separated by a blank line, with LF line endings.
+- **Who reads it:** right-hand (its `tiers` commands and `check`), and from its phase 2 the tools that read
+  instruction files (meeting-preps, meeting-summaries, claude-headless), so all of them find and frame the tiers alike.
 
 ## Using it from a tool
 

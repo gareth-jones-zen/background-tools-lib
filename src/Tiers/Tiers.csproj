@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- An instruction file in tiers beside the owner's: X.kit.md (a kit's base), X.<word>.md (an organisation's
+       layer), then X.md (the owner's additions), found, read and composed with fixed framing. File reads only; not
+       Windows-specific. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Tiers.Tests" />
+  </ItemGroup>
+</Project>

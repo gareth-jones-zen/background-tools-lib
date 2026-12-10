@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Tiers\Tiers.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The shared test temp space: a folder per run, removed at the end (README, "Test temp space"). -->
+    <Compile Include="..\Shared\TestTemp.cs" Link="TestTemp.cs" />
+  </ItemGroup>
+</Project>
