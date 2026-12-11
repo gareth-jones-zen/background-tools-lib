@@ -1,0 +1,23 @@
+# The outbound guard: the kit's tier. Owned by the kit and replaced when it updates: add to it, or take a phrase
+# out, in your own config/outbound-guard.toml. Patterns and lists only: the kit never ships a need-to-know term.
+# (Secrets, personal data shapes and draft headers are built into the guard; this file says which lists it holds on.)
+
+[personnel]
+# Held wherever they appear, whole words, case ignored: a narrow list of people processes.
+phrases = ["disciplinary", "grievance", "capability process", "performance improvement plan", "sickness absence"]
+# A file sent or attached from under these folders of the owner's (the same list presenting mode hides).
+paths = ["team/", "me/", "reviews/"]
+# A data-sensitivity: line naming any of these words holds the send.
+sensitivity = ["personnel", "need-to-know", "confidential", "nda", "restricted"]
+
+[drafts]
+# Unanswered questions to the owner left in a draft: held wherever they appear (case ignored).
+markers = ["[owner]"]
+
+[personal_data]
+# all: every send; external: only when anyone outside the organisation gets it; off.
+ni = "all"
+bank = "all"
+card = "all"
+phone = "external"
+dob = "external"

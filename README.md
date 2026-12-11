@@ -9,7 +9,7 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 | Project | What it does | Platforms |
 |---|---|---|
 | `src/WinBackground` | Running quietly in the background on Windows: power requests (keeping the machine awake), Task Scheduler tasks, single-instance locks between processes, a log that never throws, toast notifications (each one recorded), child processes without a console window flashing up, and failures just after a wake retried quietly (`Settling`, `Settle`) | Windows only (`net11.0-windows`) |
-| `src/WinBackground.Portable` | The parts of WinBackground with nothing Windows-only in them, in the same namespace, so a cross-platform library can use them: the failure markers (`ISignInFailure`, `ITransientFailure`, `IThrottledFailure`, `IDeliveryUnknown`), `Transient` (which failures pass by themselves), `AtomicFile` (a replace that retries and names the file) and `FailureText`. WinBackground references it, so a tool gets it with no change | Any (`net11.0`) |
+| `src/WinBackground.Portable` | The parts of WinBackground with nothing Windows-only in them, in the same namespace, so a cross-platform library can use them: the failure markers (`ISignInFailure`, `ITransientFailure`, `IThrottledFailure`, `IDeliveryUnknown`), `Transient` (which failures pass by themselves), `AtomicFile` (a replace that retries and names the file), `FailureText`, and the pause gate (`Pause`, `PauseGate`, `PauseState`, `Actor`: whether a tool may write now). WinBackground references it, so a tool gets it with no change | Any (`net11.0`) |
 | `src/M365Graph` | A small Microsoft Graph client: one sign-in per process, a token cache shared with the Python tools, requests with a timeout and retries, paging, and IPv4 first; files uploaded to OneDrive, an Office file made a PDF there, and Safe Links unwrapped | Any (`net11.0`) |
 | `src/ClaudeHeadless` | Running Claude Code headless (`claude -p`) from background tools, and surviving the usage limit: one job queue per seat, shared with the Python claude-headless. Also `claude-headless.exe` and its windowless twin | Windows only (`net11.0-windows`) |
 | `src/PyCompat` | The bits of Python's behaviour a port has to reproduce exactly, so its files and output match the Python tool's byte for byte: `str` methods, `json.dumps`, `pathlib`, `datetime`, `re`, `html` and `difflib` | Any (`net11.0`) |
@@ -23,8 +23,10 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 | `src/Decks` | PowerPoint decks read from their Open XML (no Office, no Open XML SDK) and written as markdown slide by slide: text in reading order, tables, chart data, SmartArt text, notes; optionally the pictures placed on slides pulled out (PNG, JPEG, GIF) and linked where they sit | Any (`net11.0`) |
 | `src/Frontmatter` | A markdown file's frontmatter, kept to the flat subset of YAML the tools' line readers understand: a value written so it reads back (quoted only when needed, single quotes, one line), a header checked line by line with the fix for each problem, a broken header repaired, and values read back. No YAML library | Any (`net11.0`) |
 | `src/Tiers` | An instruction file in tiers beside the owner's own: `X.kit.md` (a kit's base), any `X.<word>.md` (an organisation's layer), then `X.md` (the owner's additions), found in that order, read, and composed under fixed headings that say the owner's rules win; one tier comes back exactly as read | Any (`net11.0`) |
+| `src/Outbound` | The outbound guard: one check on the exact text and files about to leave (need-to-know terms, personnel markers, secrets, drafts, personal data; the `kit` profile for notes to a kit's maintainer), failing closed, naming what it found by alias or rule, never the term; overrides per send, by hand. Also the need-to-know definitions block for prompts (`PromptBlock`) and terms redacted to aliases in anything printed (`Redact`) | Any (`net11.0`) |
+| `src/WriteDoor` | The one call a writing tool makes at its write door: the pause gate, then the outbound guard; a hold is exit 2 with nothing sent, an unattended hold a review item, an override a journal line. `PauseFile` (in `WinBackground`) writes the pause file under its lock | Windows only (`net11.0-windows`) |
 
-Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue` and `ActivityJournal` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `WinBackground.Portable`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks`, `Frontmatter` and `Tiers` can later build for other platforms, and any of them could become a NuGet package.
+Windows-only code lives in the Windows-only projects (`WinBackground`, `ClaudeHeadless`, `ReviewQueue`, `ActivityJournal` and `WriteDoor` (for their locks), and `EdgeDevTools` and `PeopleFirstClient`, which drive Edge on Windows), so `M365Graph`, `WinBackground.Portable`, `PyCompat`, `RepoCommit`, `CalendarDays`, `MeetingRooms`, `Decks`, `Frontmatter`, `Tiers` and `Outbound` can later build for other platforms, and any of them could become a NuGet package.
 
 All the libraries are AOT- and trim-checked (`IsAotCompatible`), build with warnings as errors, and publish under Native AOT with no warnings.
 
@@ -958,6 +960,255 @@ Tiers.KitPath("config/rules/library.md");              // config/rules/library.k
 - **Who reads it:** right-hand (its `tiers` commands and `check`), and from its phase 2 the tools that read
   instruction files (meeting-preps, meeting-summaries, claude-headless), so all of them find and frame the tiers alike.
 
+### Pause (v0.1, 11 Dec 2026)
+
+**One switch for everything that acts.** `right-hand pause` writes one small file (`%EA_LOCAL%\pause.json`, named by the
+top-level `pause_file` setting beside `journal_file`), and every tool's write door reads it before it writes or sends.
+Reading, filing and drafting carry on; nothing acts in the owner's name. The reader is in `WinBackground.Portable`
+(namespace `WinBackground`); the writer, `PauseFile`, is in `WinBackground` (it takes a `NamedLock`).
+
+```csharp
+var pause = Pause.Read(settings.PauseFile, log);           // never throws; null or no file: not paused
+var gate  = pause.For("mail-triage", DateTimeOffset.Now);
+if (gate.Holds(Actor.Auto)) { /* held: raise it, write nothing */ }
+if (pause.WasPaused("mail-triage", received) is { } w) { /* arrived while paused: raise it, never act on it */ }
+
+PauseFile.Pause(path, tools: null, now, until: leaveEnds, reason: "leave", hard: false);   // right-hand pause
+PauseFile.Resume(path, tools: ["calendar-room-booking"], now);                            // right-hand resume --tool ...
+```
+
+| Member | What it does |
+|---|---|
+| `Actor.Auto`, `Actor.Hand` | Who's behind a write: the tool on its own, or a person who ran a command with `--yes`. `Name()` gives `auto`/`hand` (the journal's `by`); `ActorText.Parse` reads them |
+| `Pause.Read(path, log)` | **Never throws.** Null, empty or no file: not paused. A file that's there but won't read (not JSON, not UTF-8, another version, a time with no offset) is `IsBroken`, logged once, and **holds every write, by hand too** (fail closed) |
+| `pause.For(tool, now)` → `PauseGate` | The strongest pause in force over the tool (`all` or its own): hard over soft, then the later end. `Paused`, `Hard`, `Scope`, `Entry` (since, until, reason), `Problem` |
+| `gate.Holds(actor)` | Soft: only `Auto` is held. Hard or broken: both |
+| `gate.Note(actor, now, zone)` | The line to print: "Paused (all) since Wed 16 Dec 17:30, until Mon 4 Jan 09:00: leave: held, nothing sent."; "...: this goes because you ran it by hand."; hard: "... `right-hand resume` first."; broken: "The pause file can't read ...: nothing is written until it reads. `right-hand resume` rewrites it." `Describe` is the same without the outcome, for a log |
+| `pause.WasPaused(tool, at)` → `PauseWindow?` | The window (in force, or in the 90-day history) that covered a past moment: for "arrived while paused" |
+| `pause.Active(now)` | Every pause in force, for `pause status` |
+| `PauseFile.Pause / Resume / Change` | Read, change, write under one lock (`Local\{folder}-{stem}`, `my-right-hand-pause`), replaced through `AtomicFile`. A scope already paused keeps its `since`. `Resume` with no tools ends `all` and every tool's own pause; each ended window goes into the history. A broken file is set aside (`pause.broken-<stamp>.json`) and rewritten. Returns `PauseChange(State, Scopes, WasBroken)` |
+| `Pause.SettingName`, `FileName`, `Capability` | `pause_file`, `pause.json`, `pause` |
+
+```json
+{
+  "version": 1,
+  "all": {"since": "2026-12-16T17:30:00+00:00", "until": "2027-01-04T09:00:00+00:00", "reason": "leave", "hard": false},
+  "tools": {"calendar-room-booking": {"since": "...", "until": null, "reason": "rooms wrong this week", "hard": false}},
+  "history": [{"scope": "b-tool", "from": "...", "to": "...", "reason": null, "hard": true}]
+}
+```
+
+- **Times keep their offset** (ISO 8601 to the second); an `until` passes by itself (the gate compares the time) and the
+  next write moves it into the history at its `until`. Windows older than 90 days go. UTF-8, no byte order mark,
+  indented two spaces, LF, a newline at the end; tools in name order. Readers take no lock.
+- **Ask per write, not per run**, so a pause taken mid-run stops the next write. Never gate reads, local files, commits,
+  the review queue or notifications. A pause never undoes anything already written.
+
+### Outbound (v0.1, 11 Dec 2026)
+
+**One check before anything leaves**, on the exact text and files about to be sent (namespace
+`BackgroundTools.Outbound`). Everything found holds the send; there's no warn level. It names what it found by an alias
+or a rule, never the term, and the owner may override one finding on one send, by hand, on the record.
+
+```csharp
+var guard = OutboundGuard.LoadFolder(configFolder, new GuardOptions { OrgDomains = ["example.org"], OwnerFolder = folder });
+var verdict = guard.Check(new OutboundMessage
+{
+    Tool = "teams-post", Channel = "teams-chat", Destination = topic, Recipients = members,
+    Subject = null, Body = markdown, Attachments = [new OutboundFile { Name = "pack.pdf", Path = pdf, Source = md }],
+    By = Actor.Hand,
+});
+var allowed = Allowances.From(allowTerms /* --allow-term */, allow /* --allow */);
+if (!verdict.Clear(allowed)) { /* print verdict.PreviewLines(allowed); log verdict.LogLines(allowed); exit 2 */ }
+```
+
+**The settings: three tiers** (`GuardTiers.Find(configFolder)`), merged in order:
+
+```
+config/outbound-guard-kit.toml   the kit's, replaced on update: lists and switches only; never a term. Required
+config/outbound-guard-<word>.toml  an organisation's layer (lower-case word; not kit, new, local, old, bak): its terms, internal hosts
+config/outbound-guard.toml       the owner's: terms with aliases, extra markers, which personal data checks run. Optional
+```
+
+```toml
+[[term]]                              # layers and the owner only
+alias = "code name A"                 # required: what every tool prints in its place; unique; must not itself match a term
+term = "Example"                      # required: the right spelling (given to prompts)
+heard = ["exsample", "eggs ample"]    # how transcripts mis-hear it (given to prompts, matched)
+patterns = ['\bex-?\d+\b']            # optional: anything words can't say; matched, never given to a prompt
+why = "Need-to-know (owner, date)"
+
+[personnel]
+phrases = ["disciplinary", "grievance", "capability process", "performance improvement plan", "sickness absence"]
+paths = ["team/", "me/", "reviews/"]  # a file sent or attached (or a Source) from under these folders of the owner's
+sensitivity = ["personnel", "need-to-know", "confidential", "nda", "restricted"]   # a data-sensitivity: line naming one
+remove_phrases = []                   # a later tier takes a phrase out
+
+[drafts]
+markers = ["[owner]"]                 # literal, anywhere, case ignored
+patterns = []                         # regexes
+
+[personal_data]                       # all | external | off; a later tier wins per key
+ni = "all"
+bank = "all"
+card = "all"
+phone = "external"
+dob = "external"
+
+[external]
+hosts = ['\bintranet\.example\.org\b']   # the organisation's internal host names, held for anyone outside
+```
+
+The kit's tier as shipped is `src/Outbound/outbound-guard-kit.toml`, embedded as `OutboundGuard.KitTierText` for the
+kit to write out. Lists from every tier add up (case ignored, no repeats).
+
+**Fails closed.** `Load`/`LoadFolder` throw `OutboundGuardException` for a missing kit tier, any tier that's there but
+won't read, a key it doesn't know, a value of the wrong kind, a pattern that won't compile, a term with no alias or no
+term, two terms with one alias, an alias that matches a term, or a term in the kit's tier. The message names the file
+(and for a parse error the line), **never what's on it, nor an unknown key's name** (it could be a term typed as a key).
+A missing owner or layer tier is fine.
+
+**Matching.** `term` and `heard` are whole words (no letter, digit or underscore touching either end), case ignored;
+spaces inside match any run of white space, a line break included; invisible format characters (zero-width spaces,
+soft hyphens, direction marks) are taken out first, so a term can't hide behind one. `patterns` are regexes, case
+ignored. Every regex runs with a 2-second limit; one that runs out is a `guard` finding, which can't be overridden.
+
+**The profile comes from the recipients**, not the caller: `Internal` when every address is in (or under) one of
+`OrgDomains`; `External` when anyone's outside, an address has no domain, or there are none (unknown). `CheckKit` is the
+third, `Kit`: all of external, plus the kit's literal terms (`KitTerms`, built by right-hand from the settings and the
+directory as `OutboundTerms` was), email addresses, GUIDs, Teams ids and mobiles, after example.com addresses and the kit's
+fictional names (`KitTerms.Allowed`) are blanked out; an address whose value is a kit term is one finding, not two.
+
+| Kind (`FindingKind`) | What holds | `Id` (the override's handle) |
+|---|---|---|
+| `need-to-know` | A term, heard form or pattern, in any profile | the alias: `--allow-term "code name A"` covers every match |
+| `personnel` | A phrase; a `data-sensitivity:` line naming a sensitive word (any line, frontmatter or body); a file from a personnel folder | `personnel-1`, ... |
+| `secret` | Private key blocks; `AccountKey=`/`Password=` and the like; SAS `sig=`; JWTs; `Bearer` tokens; GitHub, Anthropic, OpenAI, AWS, Slack shapes; an Azure secret beside `client_secret` | `secret-1`, ... |
+| `draft` | `[DRAFT]` in the subject or the first heading; `status: draft` in frontmatter; a marker or draft pattern | `draft` (all of them) |
+| `personal-data` | NI numbers, sort code with account, card numbers (Luhn-checked), phone numbers, dates of birth beside "DOB", by `[personal_data]` and the profile | `personal-data-1`, ... |
+| `internal-host` | `[external] hosts`, outside only | `internal-host-1`, ... |
+| `kit` | The kit profile's terms and shapes | `kit-1`, ... |
+| `unread` | An attachment it can't read: anything but text, markdown, HTML, `.docx`, `.pptx` (a PDF needs `Source`), or one that fails to open | `unread:pack.pdf` |
+| `guard` | A check that ran out of time | `guard-1`, never overridable |
+
+Numbers run in the order found (fields: subject, body, sources, attachments; then by position), so the same message
+gives the same ids at the preview and at `--yes`.
+
+**What a finding says.** `Label` (kind, alias or id, rule, where) is the only text for logs, the journal, review items
+and notifications. `Preview` is the line with **every** match on it masked (`"... the █████ rollout ..."`), for the
+console only. `Matched` is null for need-to-know, secrets and personal data; it's set only for kit terms and addresses
+(kit-candidates' `--show` and `accepted:`), personnel phrases and drafts.
+
+**Verdict.** `IsClear`; `Clear(allowed)`; `Open`, `Overridden`, `Unused` (an `--allow` that matched nothing);
+`PreviewLines(allowed)` (with the flag that overrides each, by hand); `LogLines(allowed)`; `Overrides(allowed)` (one
+`OverrideRecord` per handle: kind, handle, label, destination with terms redacted, SHA-256); `Sha256` of subject, body and
+each attachment; `Profile`; `Destination` (redacted). **Allowances count only when `By` is `Actor.Hand`.**
+
+**What's read.** `Subject`; `Body` (`TextFormat.Html` read as text: scripts, styles and comments out, link targets,
+image sources, alt text and titles kept); each `OutboundFile` by its name's extension: its `Text`, else its `Source`
+(the markdown a PDF was made from), else its `Bytes` or `Path` (`TextOf`: text kinds as UTF-8, HTML, `.docx` body,
+headers, footers, notes, comments and title; `.pptx` through `Decks`); and each of `Sources` (the files the body *is*)
+for its frontmatter only and its place. Leave out a file the body was only derived from.
+
+**For prompts and printing** (the drafting-sees-need-to-know amendment):
+
+| Member | What it gives |
+|---|---|
+| `PromptBlock(PromptUse.Summary \| Shareable \| Prep)` | "**Need-to-know terms.** These are the owner's need-to-know code names, with how transcripts mis-hear them: code name A: *Example* (also heard as *exsample*); ... Refer to one by its alias wherever these rules say it mustn't be named." and the use's line. Empty when there are no terms. Term, heard forms and alias; never patterns. Append it after the house rules and the style block |
+| `PromptBlockRedacted()` | `[need-to-know terms: code name A, code name B]`: what a console shows in the block's place |
+| `Redact(text)` | Each term, heard form or pattern match becomes `[alias]`; the rest kept exactly. Run anything printed or logged that could carry a term through it (a model's reply in an error line, left-out bullets, a review item's title). Never throws: a pattern that runs out of time withholds the whole text |
+| `FindTerms(text)` | `TermHit(Alias, Line)` for each match: a group prep's check, by alias only |
+| `Aliases`, `TermCount`, `Summary` | Counts and aliases only: what `right-hand guard terms` may print |
+
+**What it can't catch:** paraphrase, initials, a mis-hearing nobody has added; personnel detail in plain words;
+commercial figures; images, zips, a sharing link's target; the right content to the wrong colleague; sends outside the
+tools; an override (recorded, not prevented).
+
+### WriteDoor (v0.1, 11 Dec 2026)
+
+**The one call a writing tool makes at its write door, per write** (namespace `BackgroundTools.WriteDoor`): the pause
+gate first, then, for anything that sends text, the outbound guard.
+
+```csharp
+var door = WriteDoor.Open(new DoorOptions
+{
+    Tool = "teams-post",
+    PauseFile = settings.PauseFile,                 // pause_file; null: never paused
+    GuardFolder = settings.ConfigFolder,            // the guard's tiers; null: a tool that sends no text (pause only)
+    Guard = new GuardOptions { OrgDomains = settings.OrgDomains, OwnerFolder = settings.Folder },
+    Journal = journal, Queue = review?.Open(), Log = log,
+    RaiseOutboundHeld = true,                       // false: the tool raises its own item for a held send
+});
+```
+
+| Member | What it does |
+|---|---|
+| `WriteDoor.Open(options)` | Reads the guard's tiers once. **Never throws** for them: `GuardProblem` says why, it's logged, and every send is held |
+| `door.Check(message, allow, what)` | A send: the pause (re-read every call), then the guard. `what` is the write as a noun ("post", "forward", "invite answer"), for the held item's count |
+| `door.Check(actor, what)` | A write with no text to check (a calendar entry, an approval, a delete): the pause only |
+| `door.ArrivedWhilePaused(received)` | The pause window that covered an event's arrival, or null: raise such an event, never act on it, even after the pause ends |
+| `door.Guard` | The guard, for `PromptBlock`, `Redact`, `FindTerms` (null with no guard folder, or when it didn't read) |
+| `pass.Go`, `pass.ExitCode` | True and 0; or false and **2, nothing sent** (right-hand-web's ledger reads 2 as "refused") |
+| `pass.Reason` | `None`, `Paused`, `PauseUnreadable`, `GuardUnreadable`, `Findings` |
+| `pass.Lines`, `pass.Say(console)`, `pass.Refuse(console)` | What the person sees: why it's held (findings masked, the `--allow` flag for each, by hand), or the soft pause it goes through and what's overridden. `Refuse` prints them and returns the exit code |
+| `pass.Sent()` | After the send (or a send that may have reached Microsoft): one journal line per override, once |
+| `pass.Verdict`, `pass.Gate` | The guard's verdict and the pause gate, for a tool that wants more |
+| `WriteDoor.Capabilities` | `["pause", "outbound-guard"]` |
+
+What the door records on its own:
+
+- **The log:** every hold and every soft-pause by-hand write, safe lines only (kinds, aliases, ids, where).
+- **`pause/held`** (unattended pause holds): one item per tool, `counts` by `what` kept current, title "mail-triage: 4
+  forwards and 2 invite answers held while paused", `since`.
+- **`outbound/held`** (unattended guard holds, unless `RaiseOutboundHeld = false`): one item per message (the same
+  message held again on the next pass is the same item), title "teams-post: a post to <destination> held: need-to-know
+  code name A", `findings` (labels), `sha256`, `destination` (redacted). A guard that won't read: one item per tool.
+- **The journal** (`Sent()`): `what = "override"`, `by = "hand"`, `rule` = kind and handle ("need-to-know code name
+  A", "secret secret-1"), `why` = the label, `subject` = the destination (redacted), `item` = the SHA-256,
+  `sensitivity = private`.
+- A by-hand hold raises nothing: the person is there, and exit 2 tells them.
+
+## Adding the gates to a tool
+
+1. **References:** `src\WriteDoor\WriteDoor.csproj` (it brings `Outbound`, `WinBackground`, `ActivityJournal` and
+   `ReviewQueue`). A tool that only needs to read the pause can reference `WinBackground` alone.
+2. **Settings:** accept the top-level `pause_file` (usually from the base, like `journal_file`) and `org_domains` (a
+   list); the guard's tiers are found in the tool's config folder (`--config`'s folder). A tool that checks its
+   top-level keys must accept both.
+3. **One door per run**, opened after the settings load. **One `Check` per write, right before it**, never once per run.
+4. **Who:** `Actor.Hand` for a command run with `--yes` by a person; `Actor.Auto` for rules, watchers, schedules, `auto`
+   modes, and a call from another tool that runs unattended (teams-post takes `--by auto|hand`, default `hand`).
+5. **Overrides:** `--allow-term ALIAS` and `--allow ID`, each repeatable, only with `--yes`; pass them as
+   `Allowances.From(...)`. Never from settings. The kit puts `*--allow*` in `.claude/settings.json`'s `ask` list.
+6. **On a hold:** `return pass.Refuse(Console.Error);` (exit 2) by hand; unattended, skip the write and carry on with the
+   run (the door has logged and raised it). **After a send:** `pass.Sent()`.
+7. **Arrived while paused** (event tools): `door.ArrivedWhilePaused(received)` before acting on an event; raise it rather
+   than act, even after the pause has ended. Quiet tidying that tells no one may go ahead on resume.
+8. **Anything printed or logged that could carry a term** (a model's reply, a subject quoted in an error):
+   `door.Guard?.Redact(text)`.
+9. **Capabilities:** add `pause` (and `outbound-guard`, if it sends text through the guard) to the tool's entry in the
+   kit's manifest from the version that adopts the door, and print `WriteDoor.Capabilities` from a `capabilities`
+   command if the tool has one, so `right-hand pause status` can name the tools that don't honour it.
+10. **Tests:** against the tool's fake Graph handler: paused, zero writes and the `pause/held` item; a by-hand `--yes`
+    goes when soft and exits 2 when hard; a fixture term held with exit 2 and zero POSTs; an override sends once and
+    journals; then search the tool's log, journal, review items and console for the fixture term: it must be absent.
+
+```csharp
+// teams-post, post: the whole of its door
+var message = new OutboundMessage { Tool = "teams-post", Channel = "teams-chat", Destination = chat.Topic,
+    Recipients = chat.Members, Body = text, Attachments = files, By = by };
+var pass = door.Check(message, Allowances.From(o.AllowTerms, o.Allow), what: "post");
+if (!pass.Go)
+    return pass.Refuse(Console.Error);
+pass.Say(Console.Out);
+await graph.PostAsync(...);
+pass.Sent();
+
+// calendar-work-location: a write with no text worth guarding
+if (!door.Check(Actor.Auto, what: "work-location entry").Go)
+    continue;                                    // held: logged and counted; re-derived next run
+```
+
 ## Using it from a tool
 
 Tools reference these libraries as a **sibling checkout**: clone this repo next to the tool's repo, and add project references.
@@ -1079,7 +1330,7 @@ dotnet test -c Release
 
 `tests/M365Graph.Tests` has one live test against the real Graph, skipped unless `M365GRAPH_LIVE_CACHE` names a token cache file (and `M365GRAPH_LIVE_TENANT` its tenant). It copies the file first and works on the copy, silently only, and reads only `/me`.
 
-`tests/LockHelper` is a small console used by the lock, `Shell.Run`, `Shell.StartDetached` and Outlook-slot tests as another process (`outlook-slot <folder>` holds one of M365Graph's slots until told to release it or exit). CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock; and Graph's throttling of 3 Dec 2026: an hour's `Retry-After` waited a minute a try, then held by `Settle`; and the shared Outlook cap: a slot file held, refused when full, given back; and a `BatchGetAsync` of three messages on two slots, sent two then one; and a run that slept 85 minutes mid-retry settled from the wake, its guard counting time awake; and, of 7 Dec 2026, an address with a carriage return refused with nothing sent, and `AwakeClock.AsleepNote`; and, of 8 Dec 2026, `Shell.StartDetached` reporting a child that exits 2 at once) under AOT.
+`tests/LockHelper` is a small console used by the lock, `Shell.Run`, `Shell.StartDetached` and Outlook-slot tests as another process (`outlook-slot <folder>` holds one of M365Graph's slots until told to release it or exit). CI also publishes it with Native AOT and runs `async` (the locks) and `aot-smoke` (the PyCompat, WinBackground and M365Graph additions of 13 Nov 2026, with a fake Graph handler and no network, ReviewQueue and ActivityJournal on a temporary folder, RepoCommit on a temporary repository, Decks on a deck built in memory, Frontmatter on a broken header (a quoted value's wrapper kept), `TaskChangeException`'s report, and the quieter-notifications pieces of Dec 2026: the System event log and the logon read through P/Invoke, `Settle` on a fake clock, `AtomicFile`, the notification record and the token cache's lock; and Graph's throttling of 3 Dec 2026: an hour's `Retry-After` waited a minute a try, then held by `Settle`; and the shared Outlook cap: a slot file held, refused when full, given back; and a `BatchGetAsync` of three messages on two slots, sent two then one; and a run that slept 85 minutes mid-retry settled from the wake, its guard counting time awake; and, of 7 Dec 2026, an address with a carriage return refused with nothing sent, and `AwakeClock.AsleepNote`; and, of 8 Dec 2026, `Shell.StartDetached` reporting a child that exits 2 at once; and, of 11 Dec 2026, the pause file written and read, the outbound guard on its tiers and the write door holding a send) under AOT.
 
 `tests/PyCompat.Tests/MergedTests.cs` holds the ports' tests for the merged helpers and the checks against the Python-generated tables; one compares `PyPath.Resolve` with `pathlib` and is skipped where `python` isn't on the `PATH`.
 

@@ -13,7 +13,7 @@ using WinBackground;
 
 /// <summary>LockHelper aot-smoke: the 13 Nov 2026 additions run once each under Native AOT (the regex interpreter,
 /// the kernel32 imports behind PyPath.Resolve, the generated entity table, a raw Graph call over a fake handler,
-/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle), the shared Outlook cap, a batch of GETs on two slots, and a run that slept mid-retry settled from the wake. Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
+/// Shell.Run with UTF-8 stdin), and ReviewQueue, ActivityJournal, RepoCommit (git on the PATH) Decks (a deck built in memory, its picture pulled out) and Frontmatter (a header repaired and read), and the quieter-notifications pieces (the event log and logon P/Invoke, Settle, AtomicFile, the notification record, the token cache's lock), and Graph's throttling (a capped Retry-After, held by Settle), the shared Outlook cap, a batch of GETs on two slots, and a run that slept mid-retry settled from the wake, and the pause file, the outbound guard and the write door (11 Dec 2026). Prints "ok", or what went wrong and exits 1. No network: the handler is fake.</summary>
 internal static class AotSmoke
 {
     public static async Task<int> Run()
@@ -148,6 +148,40 @@ internal static class AotSmoke
               && repaired.Text.Contains("status: 'built GJ''s request' # kept\n", StringComparison.Ordinal)
               && Frontmatter.Read(repaired.Text).Get("source") == "a \"FW: b\", received c"
               && Frontmatter.Read(repaired.Text).Get("note") == "it's", "Frontmatter");
+
+        // The pause gate and the outbound guard (11 Dec 2026): the pause file written under its lock and read, the
+        // guard's tiers (TOML, the embedded kit tier), its regexes with timeouts, a Word document read, and the door.
+        var gatesDir = Path.Combine(Path.GetTempPath(), "lockhelper-gates-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(gatesDir);
+        try
+        {
+            var pauseFile = Path.Combine(gatesDir, "pause.json");
+            var t0 = DateTimeOffset.Now;
+            PauseFile.Pause(pauseFile, ["smoke-tool"], t0, reason: "smoke");
+            var pause = Pause.Read(pauseFile);
+            Check(pause.For("smoke-tool", t0).Holds(Actor.Auto) && !pause.For("smoke-tool", t0).Holds(Actor.Hand)
+                  && !pause.For("other", t0).Paused && PauseFile.Resume(pauseFile, null, t0.AddMinutes(1)).Scopes.Count == 1
+                  && Pause.Read(pauseFile).WasPaused("smoke-tool", t0.AddSeconds(30)) is not null, "Pause");
+            File.WriteAllText(Path.Combine(gatesDir, "outbound-guard-kit.toml"), BackgroundTools.Outbound.OutboundGuard.KitTierText);
+            File.WriteAllText(Path.Combine(gatesDir, "outbound-guard.toml"), "[[term]]\nalias = \"code name A\"\nterm = \"Bluebell\"\nheard = [\"blue bell\"]\n");
+            var door = BackgroundTools.WriteDoor.WriteDoor.Open(new BackgroundTools.WriteDoor.DoorOptions
+            {
+                Tool = "smoke-tool", PauseFile = pauseFile, GuardFolder = gatesDir,
+                Guard = new BackgroundTools.Outbound.GuardOptions { OrgDomains = ["example.org"] },
+            });
+            var held = door.Check(new BackgroundTools.Outbound.OutboundMessage
+            {
+                Tool = "smoke-tool", Recipients = ["a@example.org"], By = Actor.Hand,
+                Body = "The blue bell plan, ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789, card 4111 1111 1111 1111",
+            });
+            Check(!held.Go && held.ExitCode == 2 && held.Verdict!.Findings.Count == 3 && door.Guard!.Redact("Bluebell") == "[code name A]"
+                  && door.Guard.PromptBlock(BackgroundTools.Outbound.PromptUse.Shareable).Contains("*Bluebell*", StringComparison.Ordinal)
+                  && BackgroundTools.Outbound.TextOf.Html("<p>a&amp;b</p>") == "\na&b\n", "Outbound and WriteDoor");
+        }
+        finally
+        {
+            Directory.Delete(gatesDir, recursive: true);
+        }
 
         // Quieter notifications (Dec 2026): the System event log and the session's logon read through P/Invoke (either
         // may be unknown on a build machine, and an unreadable log may throw IOException), Settle on a fake clock,

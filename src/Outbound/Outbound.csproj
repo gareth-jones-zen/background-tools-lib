@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The outbound guard: one check on the exact text and files about to leave (need-to-know terms, personnel
+       markers, secrets, drafts, personal data; the kit profile for notes to a kit's maintainer), failing closed, naming
+       what it found by alias, never the term. Also the need-to-know definitions block for prompts and the redaction of
+       terms to aliases in anything printed. Not Windows-specific: the pause gate's Actor comes from
+       WinBackground.Portable, PowerPoint text from Decks, the tiers' TOML from PyCompat. -->
+  <ItemGroup>
+    <ProjectReference Include="..\WinBackground.Portable\WinBackground.Portable.csproj" />
+    <ProjectReference Include="..\PyCompat\PyCompat.csproj" />
+    <ProjectReference Include="..\Decks\Decks.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The kit's tier: the kit copies it to config/outbound-guard-kit.toml (OutboundGuard.KitTierText). -->
+    <EmbeddedResource Include="outbound-guard-kit.toml" LogicalName="outbound-guard-kit.toml" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Outbound.Tests" />
+  </ItemGroup>
+</Project>

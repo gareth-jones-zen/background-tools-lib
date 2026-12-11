@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The one call a writing tool makes at its write door: the pause gate first, then (for anything that sends text)
+       the outbound guard; a hold is exit 2 with nothing sent, an unattended hold a review item, an override a journal
+       line. Windows only, for the review queue's and the journal's locks. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Outbound\Outbound.csproj" />
+    <ProjectReference Include="..\WinBackground\WinBackground.csproj" />
+    <ProjectReference Include="..\ActivityJournal\ActivityJournal.csproj" />
+    <ProjectReference Include="..\ReviewQueue\ReviewQueue.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="WriteDoor.Tests" />
+  </ItemGroup>
+</Project>
