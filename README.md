@@ -10,7 +10,7 @@ Shared .NET libraries for a set of small personal background tools on Windows: w
 |---|---|---|
 | `src/WinBackground` | Running quietly in the background on Windows: power requests (keeping the machine awake), Task Scheduler tasks, single-instance locks between processes, a log that never throws, toast notifications (each one recorded), child processes without a console window flashing up, and failures just after a wake retried quietly (`Settling`, `Settle`) | Windows only (`net11.0-windows`) |
 | `src/WinBackground.Portable` | The parts of WinBackground with nothing Windows-only in them, in the same namespace, so a cross-platform library can use them: the failure markers (`ISignInFailure`, `ITransientFailure`, `IThrottledFailure`, `IDeliveryUnknown`), `Transient` (which failures pass by themselves), `AtomicFile` (a replace that retries and names the file) and `FailureText`. WinBackground references it, so a tool gets it with no change | Any (`net11.0`) |
-| `src/M365Graph` | A small Microsoft Graph client: one sign-in per process, a token cache shared with the Python tools, requests with a timeout and retries, paging, and IPv4 first | Any (`net11.0`) |
+| `src/M365Graph` | A small Microsoft Graph client: one sign-in per process, a token cache shared with the Python tools, requests with a timeout and retries, paging, and IPv4 first; files uploaded to OneDrive, an Office file made a PDF there, and Safe Links unwrapped | Any (`net11.0`) |
 | `src/ClaudeHeadless` | Running Claude Code headless (`claude -p`) from background tools, and surviving the usage limit: one job queue per seat, shared with the Python claude-headless. Also `claude-headless.exe` and its windowless twin | Windows only (`net11.0-windows`) |
 | `src/PyCompat` | The bits of Python's behaviour a port has to reproduce exactly, so its files and output match the Python tool's byte for byte: `str` methods, `json.dumps`, `pathlib`, `datetime`, `re`, `html` and `difflib` | Any (`net11.0`) |
 | `src/EdgeDevTools` | The installed Microsoft Edge driven over the DevTools protocol through a pipe, with no Playwright or Node: launch on a profile, pages, script, clicks, request headers, a clean close, and Edge ending with the process that started it. Also the Edge profile's lock key (the same as the Python tools') and Microsoft sign-in page recognition | Windows only (`net11.0-windows`) |
@@ -337,6 +337,27 @@ with a carriage return after it: .NET's `Uri` trims one at the end, so `PATCH /m
 /me/messages/{id}\r/move` was a 400 "Invalid URL". A mistyped address must not become a different, valid one. Spaces
 are left alone (`$filter=subject eq 'x'` is legitimate and .NET encodes it). A tool that takes ids from a command line
 should still trim and check them itself (mail-triage 1.43.1 does) so its message can name the reference.
+
+#### Files to OneDrive, an Office file as a PDF, and Safe Links (11 Dec 2026)
+
+- **`DriveUpload`** uploads a local file to a drive path (`/me/drive/root:/Folder/name.pptx`, segments escaped),
+  replacing one of that name: up to `SimpleUploadBytes` (4 MB) one PUT, retried as any PUT; larger, an upload session in
+  5 MiB parts sent to the session's own pre-authenticated URL with no Authorization header, each part tried up to four
+  times (Retry-After up to a minute, else 5, 10, 20 s, asking the session what it already has first), and the session
+  cancelled with `UploadFailedException` when it can't finish, so nothing is left half-uploaded. Returns the item's id.
+  A tool can pass its own `DriveSend` for the PUT and the session's POST, to keep its own errors. Lifted from teams-post
+  0.10.2, which now uses it, so there's one implementation.
+- **`OfficePdf.Convert(path)`** is a local Office file's PDF made by Microsoft 365, not an Office app on the machine
+  (PowerPoint over COM is fragile in a scheduled task): the file is uploaded as `<8 hex>-<name>` to the signed-in
+  person's OneDrive folder `PDF conversions (temporary)` (or the folder given), fetched back with `?format=pdf` (asked
+  again after 5, 10 and 20 s while OneDrive answers 404, 409 or 423 just after the upload), checked to start `%PDF-`,
+  and deleted whatever happened (a delete that fails is logged, and the file stays in that folder). Needs
+  Files.ReadWrite or Files.ReadWrite.All. A 406 means Graph can't convert that kind of file. claude-headless's `pdf`
+  prepare step uses it.
+- **`SafeLinks`**: `Unwrap(url)` gives the real address inside a Microsoft Defender Safe Link (`url=`, percent-decoded)
+  or the address as it is; `In(text)` is every `http(s)://` link in an email's text in the order they appear, each
+  once, trailing `. , ; : ! ?` taken off, Safe Links unwrapped and any that can't be left out (`FoundLink(Url,
+  WasSafeLink)`). The rules of the PowerShell script it replaced (claude-headless's `links` step), kept exactly.
 
 #### A fake handler for tests, raw requests, and connect failures (13 Nov 2026)
 

@@ -248,6 +248,20 @@ internal static class AotSmoke
             refusedAddress = error.Message;
         }
         Check(refusedAddress.Contains("(U+000D) at position 17: nothing was sent", StringComparison.Ordinal), "Graph address guard");
+        // 11 Dec 2026: Safe Links unwrapped, and an Office file made a PDF through OneDrive (upload, ?format=pdf, delete).
+        Check(SafeLinks.In("<https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fa.example%2Fb&data=1>.") is [{ Url: "https://a.example/b", WasSafeLink: true }],
+            "SafeLinks");
+        var pdfFolder = Directory.CreateTempSubdirectory("aot-pdf-").FullName;
+        try
+        {
+            File.WriteAllBytes(Path.Combine(pdfFolder, "deck.pptx"), [1, 2, 3]);
+            var pdfGraph = new GraphClient(new GraphClientOptions { Log = _ => { } }, new Converting(), token: (_, _) => Task.FromResult("t"), delay: (_, _) => Task.CompletedTask);
+            Check(Encoding.ASCII.GetString(new OfficePdf(pdfGraph, ["Files.ReadWrite.All"]).Convert(Path.Combine(pdfFolder, "deck.pptx"))) == "%PDF-1.7", "OfficePdf");
+        }
+        finally
+        {
+            Directory.Delete(pdfFolder, true);
+        }
         var napMono = TimeSpan.Zero;
         using var napped = new AwakeClock(() => napMono, TimeSpan.Zero);
         var noNap = napped.AsleepNote();
@@ -318,6 +332,15 @@ internal static class AotSmoke
             Task.FromResult(request.Method == HttpMethod.Post
                 ? new HttpResponseMessage(HttpStatusCode.Created) { Content = new ByteArrayContent([1, 2, 3]) }
                 : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"id\": \"1\"}") });
+    }
+
+    /// <summary>OneDrive taking an upload (its id "1"), converting it ("%PDF-1.7") and deleting it.</summary>
+    private sealed class Converting : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
+            Task.FromResult(request.Method == HttpMethod.Put ? new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("{\"id\": \"1\"}") }
+                : request.Method == HttpMethod.Get ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("%PDF-1.7"u8.ToArray()) }
+                : new HttpResponseMessage(HttpStatusCode.NoContent) { Content = new ByteArrayContent([]) });
     }
 
     /// <summary>Graph's /$batch answering each request with its own url as its id; the size of each call recorded.</summary>
