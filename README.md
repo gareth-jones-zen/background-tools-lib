@@ -747,7 +747,7 @@ foreach (var s in report.Signals) Console.WriteLine($"{s.Kind} {(s.Strong ? "ref
 | `stale-index` | Staged changes the working files don't have: the index differs from HEAD where the working file is HEAD's (a staged deletion of a file still there as HEAD has it; a staged add whose file is gone) | Strong at 3 or more paths (`StrongAt`), else weak |
 | `old-versions` | Changed tracked files whose content (as git stores it: filters and `core.autocrlf` applied, so a CRLF checkout of an LF blob matches) is an earlier committed version from the last 50 commits touching them, not HEAD's; a whole-index `git add` of such files counts too | Strong at 3 or more, else weak |
 | `back-from-history` | Untracked files at paths git deleted or moved in the last 50 commits | Weak |
-| `working-conflict-copy` | Conflict copies in the working tree (`notes-LAPTOP01.md`, "conflicted copy") | Weak |
+| `working-conflict-copy` | Conflict copies in the working tree: a sync client's own mark (`notes-LAPTOP01.md`, "conflicted copy") always; a numbered name (`notes (1).md`) only when the same path without the number is tracked, since Windows Explorer and browsers number a repeat save too (`Image (1).jpg` beside an untracked `Image.jpg` isn't one). Inside `.git` a numbered name always counts | Weak |
 | `ahead-copy` | Beside a conflict-copy branch: the copy ahead of (or diverged from) its branch, and the branch behind its upstream at the last fetch | Weak |
 
 - **One `git status --porcelain=v2`** gives the index's and HEAD's blob ids, so the cost is a handful of git processes (about half a second); `weak: false` (a tool's commit) skips the untracked listing. In a `pre-commit` hook git's `GIT_INDEX_FILE` is inherited, so it's the index about to be committed that's checked.
@@ -1142,6 +1142,7 @@ for its frontmatter only and its place. Leave out a file the body was only deriv
 | `PromptBlockRedacted()` | `[need-to-know terms: code name A, code name B]`: what a console shows in the block's place |
 | `Redact(text)` | Each term, heard form or pattern match becomes `[alias]`; the rest kept exactly. Run anything printed or logged that could carry a term through it (a model's reply in an error line, left-out bullets, a review item's title). Never throws: a pattern that runs out of time withholds the whole text |
 | `FindTerms(text)` | `TermHit(Alias, Line)` for each match: a group prep's check, by alias only |
+| `Covers(word)`, `CoversPattern(regex)` | Whether a need-to-know name kept in another tool's settings (a literal; meeting-summaries' `never_terms` regex) is one of the guard's terms: found by it (case ignored, a heard form or plain plural counting), or, for a regex, matching a term or heard form. Yes or no, never which: `right-hand check`'s line for terms not yet moved into the guard |
 | `Aliases`, `TermCount`, `Summary` | Counts and aliases only: what `right-hand guard terms` may print |
 
 **What it can't catch:** paraphrase, initials, a mis-hearing nobody has added; personnel detail in plain words;

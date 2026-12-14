@@ -532,3 +532,37 @@ public class KitProfileTests
         Assert.Equal([FindingKind.NeedToKnow, FindingKind.PersonalData, FindingKind.Secret], v.Findings.Select(f => f.Kind));
     }
 }
+
+/// <summary>Covers and CoversPattern: whether a need-to-know name kept in another tool's settings is one of the
+/// guard's terms (right-hand check's line for terms not yet moved into the guard).</summary>
+public class CoverageTests
+{
+    [Theory]
+    [InlineData("Bluebell", true)]
+    [InlineData("BLUEBELL", true)]
+    [InlineData("blue bell", true)]        // a heard form
+    [InlineData("Bluebells", true)]        // a plain plural
+    [InlineData("Project Kestrel", true)]  // the guard would find it in the phrase
+    [InlineData("Kestrel-7", true)]        // a term's pattern
+    [InlineData("Heron", false)]
+    [InlineData("", false)]
+    public void A_word_is_covered_by_a_term_its_heard_forms_or_plurals(string word, bool covered) =>
+        Assert.Equal(covered, Fixture.Guard().Covers(word));
+
+    [Theory]
+    [InlineData(@"\bbluebell\b", true)]
+    [InlineData(@"blue\s?bell", true)]       // matches the term
+    [InlineData(@"(?i)\bkestrels?\b", true)]
+    [InlineData(@"\bheron\b", false)]
+    [InlineData(@"(unclosed", false)]
+    public void A_pattern_is_covered_when_it_matches_a_term_or_is_a_covered_word(string pattern, bool covered) =>
+        Assert.Equal(covered, Fixture.Guard().CoversPattern(pattern));
+
+    [Fact]
+    public void Nothing_is_covered_without_terms()
+    {
+        var guard = Fixture.Guard(owner: null);
+        Assert.False(guard.Covers("Bluebell"));
+        Assert.False(guard.CoversPattern(@"\bbluebell\b"));
+    }
+}

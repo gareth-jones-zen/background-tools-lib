@@ -295,6 +295,54 @@ public sealed class SyncRollbackTests : IDisposable
         Assert.True(SyncRollback.Check(repo.Path, Computer, weak: false).Clean);   // a tool's check doesn't look
     }
 
+    [Fact]
+    public void Numbered_names_a_person_saved_are_not_conflict_copies()
+    {
+        // Windows Explorer and browsers number a repeat save: eight photos saved by hand into a folder.
+        repo.Write("events/workshop/Image.jpg", "photo 0\n");
+        for (var i = 1; i <= 7; i++)
+            repo.Write($"events/workshop/Image ({i}).jpg", $"photo {i}\n");
+        var report = Check();
+        Assert.True(report.Clean, report.Summary + report.Error);
+    }
+
+    [Fact]
+    public void A_numbered_copy_of_a_tracked_file_is_still_a_conflict_copy()
+    {
+        repo.Write("notes/plan.md", "the plan\n");
+        repo.Commit("Add the plan", "notes/plan.md");
+        repo.Write("notes/plan (1).md", "the plan, a sync client's copy\n");
+        repo.Write("notes/other (1).md", "nothing tracked called other.md\n");
+        repo.Write("README (2).md", "a copy of a tracked file at the top\n");
+        var report = Check();
+        Assert.False(report.Blocks);
+        var copies = Assert.Single(report.Signals, s => s.Kind == SyncRollback.WorkingConflictCopy);
+        Assert.Equal(["README (2).md", "notes/plan (1).md"], copies.Paths);
+        Assert.Equal("2 conflict copies in the working tree (README (2).md, notes/plan (1).md)", copies.Reason);
+    }
+
+    [Theory]
+    [InlineData("notes/plan-LAPTOP-TEST01.md")]
+    [InlineData("notes/plan-laptop-test01-2.md")]
+    [InlineData("notes/untracked-LAPTOP-TEST01")]
+    [InlineData("notes/Image (Alex Morgan's conflicted copy 2026-12-12).jpg")]
+    public void A_sync_clients_own_mark_counts_whether_or_not_the_original_is_tracked(string copy)
+    {
+        repo.Write(copy, "a sync conflict\n");
+        var copies = Assert.Single(Check().Signals, s => s.Kind == SyncRollback.WorkingConflictCopy);
+        Assert.Equal([copy], copies.Paths);
+    }
+
+    [Fact]
+    public void Numbered_names_in_git_still_count_as_conflict_copies()
+    {
+        // Inside .git nobody saves by hand: a numbered name there is a sync client's, tracked or not.
+        File.WriteAllText(GitFile("index (1)"), "copy\n");
+        var signal = Assert.Single(Check().Signals, s => s.Kind == SyncRollback.ConflictCopy);
+        Assert.True(signal.Strong);
+        Assert.Equal(["index (1)"], signal.Paths);
+    }
+
     // ---- the report -----------------------------------------------------------------------------------------------
 
     [Fact]

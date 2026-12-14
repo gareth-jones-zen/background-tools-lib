@@ -67,7 +67,9 @@ public sealed record RollbackReport(string Repo, IReadOnlyList<RollbackSignal> S
 /// committed version's (from the last 50 commits touching them), not HEAD's. Content is compared as git stores it, so
 /// a CRLF checkout of an LF file matches.</item>
 /// <item><b>back-from-history</b> (weak): untracked files at paths git deleted or moved in the last 50 commits.</item>
-/// <item><b>working-conflict-copy</b> (weak): conflict copies in the working tree (<c>notes-LAPTOP01.md</c>).</item>
+/// <item><b>working-conflict-copy</b> (weak): conflict copies in the working tree: a name ending <c>-&lt;COMPUTERNAME&gt;</c>
+/// (<c>notes-LAPTOP01.md</c>) or containing "conflicted copy", or a numbered name (<c>notes (1).md</c>) only when the same
+/// path without the number is tracked (Windows Explorer and browsers number a repeat save too).</item>
 /// <item><b>ahead-copy</b> (weak, only beside a conflict-copy branch): the copy ahead of its branch, and the branch
 /// behind its upstream (from the last fetch).</item>
 /// </list>
@@ -171,7 +173,7 @@ public static partial class SyncRollback
                 if (headId is not null && status.Untracked.Count > 0 && BackFromHistoryOf(git, status.Untracked) is { Count: > 0 } back)
                     signals.Add(new RollbackSignal(BackFromHistory, false,
                         $"{Plural(back.Count, "file git deleted or moved is", "files git deleted or moved are")} back ({Some(back)})", back));
-                var working = status.Untracked.Where(p => IsConflictName(p[(p.LastIndexOf('/') + 1)..], computerName, refName: false)).ToList();
+                var working = WorkingCopies(git, status.Untracked, computerName);
                 if (working.Count > 0)
                     signals.Add(new RollbackSignal(WorkingConflictCopy, false,
                         $"{Plural(working.Count, "conflict copy", "conflict copies")} in the working tree ({Some(working)})", working));
@@ -486,7 +488,66 @@ public static partial class SyncRollback
         return ids;
     }
 
-    // ---- S5 -------------------------------------------------------------------------------------------------------
+    // ---- S5 and S6 ------------------------------------------------------------------------------------------------
+
+    /// <summary>S6: the untracked files that are a sync client's conflict copies. A name a sync client marks as its own
+    /// (<c>-COMPUTERNAME</c>, "conflicted copy") always counts; a numbered name (<c>Image (1).jpg</c>) only when the
+    /// same path without the number is tracked, since a numbered name is also what Windows Explorer and a browser give a
+    /// repeat save (eight photos saved by hand, 14 Dec 2026). Inside <c>.git</c> every numbered name still counts
+    /// (<see cref="ConflictCopies"/>): nobody saves there by hand.</summary>
+    private static List<string> WorkingCopies(Runner git, List<string> untracked, string computerName)
+    {
+        var found = new List<string>();
+        var numbered = new Dictionary<string, string>(StringComparer.Ordinal);   // the copy -> the path it would be a copy of
+        foreach (var path in untracked)
+        {
+            if (IsWorkingCopyName(NameOf(path), computerName))
+                found.Add(path);
+            else if (NumberedOriginal(path) is { } original)
+                numbered[path] = original;
+        }
+        if (numbered.Count > 0)
+        {
+            var tracked = Tracked(git, [.. numbered.Values.Distinct(StringComparer.Ordinal)]);
+            found.AddRange(numbered.Where(n => tracked.Contains(n.Value)).Select(n => n.Key));
+        }
+        return [.. found.Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>A working-tree name a sync client marks as its own conflict copy, whatever else is in the folder:
+    /// <c>-COMPUTERNAME</c> at the end or before the extension (OneDrive), or "conflicted copy" (Dropbox, Box).</summary>
+    internal static bool IsWorkingCopyName(string name, string computerName) =>
+        name.Contains("conflicted copy", StringComparison.OrdinalIgnoreCase)
+        || (computerName.Length > 0 && Regex.IsMatch(name, "-" + Regex.Escape(computerName) + @"(-\d+)?(\.[^.]*)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+
+    /// <summary>The path a numbered name would be a copy of (<c>photos/Image (1).jpg</c> is <c>photos/Image.jpg</c>),
+    /// or null when the name has no " (n)".</summary>
+    internal static string? NumberedOriginal(string path)
+    {
+        var name = NameOf(path);
+        var m = Numbered().Match(name);
+        if (!m.Success)
+            return null;
+        var stripped = name.Remove(m.Index, m.Length);
+        return stripped.Length == 0 ? null : path[..^name.Length] + stripped;
+    }
+
+    private static string NameOf(string path) => path[(path.LastIndexOf('/') + 1)..];
+
+    /// <summary>Which of these paths git tracks (one ls-files, every pathspec literal).</summary>
+    private static HashSet<string> Tracked(Runner git, List<string> paths)
+    {
+        var tracked = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var chunk in paths.Chunk(Chunk))
+        {
+            var done = git.Try(["--literal-pathspecs", "ls-files", "-z", "--", .. chunk]);
+            if (done.ExitCode != 0)
+                continue;   // not said: a numbered name doesn't count
+            foreach (var path in done.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                tracked.Add(path);
+        }
+        return tracked;
+    }
 
     private static List<string> BackFromHistoryOf(Runner git, List<string> untracked)
     {

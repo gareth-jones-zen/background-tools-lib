@@ -537,6 +537,64 @@ public sealed class OutboundGuard
         return kept;
     }
 
+    /// <summary>Whether a need-to-know name kept somewhere else (another tool's settings) is covered by a
+    /// <c>[[term]]</c>: the guard would find it in text, case ignored, a heard form counting, and its plain plural or
+    /// singular too ("code names" for "code name"). Says yes or no only, never which term.</summary>
+    public bool Covers(string? word)
+    {
+        var w = word?.Trim() ?? "";
+        if (w.Length == 0 || rules.Terms.Count == 0)
+            return false;
+        try
+        {
+            return Forms(w).Any(f => TermSpans(f).Count > 0);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether a regular expression kept somewhere else (meeting-summaries' <c>never_terms</c>) is covered: it
+    /// matches a term or one of its heard forms (or their plurals), or, when it's a plain word between <c>\b</c>s, that
+    /// word is <see cref="Covers"/>ed. One that won't compile isn't covered.</summary>
+    public bool CoversPattern(string? pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern) || rules.Terms.Count == 0)
+            return false;
+        try
+        {
+            var rx = new Regex(pattern, RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, Rules.Timeout);
+            if (rules.Terms.SelectMany(t => (IEnumerable<string>)[t.Term, .. t.Heard]).SelectMany(Forms).Any(rx.IsMatch))
+                return true;
+            return LiteralOf(pattern) is { } literal && Covers(literal);
+        }
+        catch (Exception error) when (error is ArgumentException or RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A word, its plain plural, and its singular when it ends in s.</summary>
+    private static IEnumerable<string> Forms(string word)
+    {
+        yield return word;
+        yield return word + "s";
+        if (word.EndsWith("es", StringComparison.OrdinalIgnoreCase) && word.Length > 3)
+            yield return word[..^2];
+        if (word.EndsWith('s') && word.Length > 2)
+            yield return word[..^1];
+    }
+
+    /// <summary>A pattern that's only a word (anchors, <c>\b</c>, <c>(?i)</c> and escaped punctuation aside), as that
+    /// word; null for anything else.</summary>
+    private static string? LiteralOf(string pattern)
+    {
+        var p = Regex.Replace(pattern, @"\(\?i\)|\\b|\A\^|\$\z", "", RegexOptions.CultureInvariant);
+        p = Regex.Replace(p, @"\\([ .\-'&/])", "$1", RegexOptions.CultureInvariant);
+        return p.Length > 0 && !Regex.IsMatch(p, @"[\\()\[\]{}|*+?^$]", RegexOptions.CultureInvariant) ? p : null;
+    }
+
     /// <summary>The need-to-know terms in some text, by alias and line (a group prep's check, say), never the words.
     /// A pattern that runs too long is a <see cref="RegexMatchTimeoutException"/>: treat it as found.</summary>
     public IReadOnlyList<TermHit> FindTerms(string? text)
