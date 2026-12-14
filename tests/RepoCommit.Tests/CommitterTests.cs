@@ -292,4 +292,29 @@ public sealed class CommitterTests : IDisposable
         Assert.DoesNotContain("mobile", joined);
         Assert.DoesNotContain("someone", joined);
     }
+
+    [Fact]
+    public void A_repository_a_sync_client_rolled_back_refuses_before_anything_is_staged()
+    {
+        repo.Write("a.md", "a\n");
+        repo.Commit("A", "a.md");
+        File.Copy(Path.Combine(repo.Path, ".git", "refs", "heads", "main"), Path.Combine(repo.Path, ".git", "refs", "heads", "main-LAPTOP-TEST01"));
+        repo.Write("a.md", "the tool's change\n");
+        repo.Write("b.md", "the tool's new file\n");
+        var before = repo.Count;
+        var status = repo.Status;
+
+        var result = new Committer(repo.Path, lines.Add) { ComputerName = "LAPTOP-TEST01" }.Commit("Ingest", ["a.md", "b.md"]);
+
+        Assert.False(result.Committed);
+        Assert.StartsWith("not committing: this folder's git state looks rolled back by a sync client: refs/heads/main-LAPTOP-TEST01 is a conflict copy.", result.Error);
+        Assert.Contains("never `git push --force`", result.Error);
+        Assert.Equal(before, repo.Count);
+        Assert.Equal(status, repo.Status);   // nothing staged, nothing changed
+        Assert.Equal([$"git: {result.Error}"], lines);
+
+        // Repaired (the copy gone), the same commit goes through.
+        File.Delete(Path.Combine(repo.Path, ".git", "refs", "heads", "main-LAPTOP-TEST01"));
+        Assert.True(new Committer(repo.Path, lines.Add) { ComputerName = "LAPTOP-TEST01" }.Commit("Ingest", ["a.md", "b.md"]).Committed);
+    }
 }

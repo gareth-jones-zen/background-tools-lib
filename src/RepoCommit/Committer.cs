@@ -47,6 +47,9 @@ public sealed record CommitResult(bool Committed, string? Commit, IReadOnlyList<
 /// <item><b>git not set up</b> (not installed, the folder not a repository, or a folder inside a repository rather than
 /// its top) is <see cref="CommitResult.Skipped"/>, not an error: logged once a process ("git: not committing: ..."), and
 /// <see cref="Changed"/> and <see cref="Tracked"/> return nothing. Found out once a process for each folder.</item>
+/// <item><b>A repository a sync client has rolled back</b> (<see cref="SyncRollback"/>'s strong signals: a conflict copy in
+/// .git, a break in the reflog, a stale index, files put back to older versions) refuses the commit before anything is
+/// staged: "git: not committing: ..." in the log and <see cref="CommitResult.Error"/>.</item>
 /// <item><b>Logged without file contents</b>: counts, the commit id and git's own error lines.</item>
 /// </list>
 /// Paths may be given in full, or relative to the repository's top (as git reports them, so what <see cref="Changed"/>
@@ -96,6 +99,10 @@ public sealed class Committer
 
     /// <summary>The repository folder given, in full.</summary>
     public string Repo { get; }
+
+    /// <summary>The name a sync client (OneDrive) puts on its conflict copies, for the rollback guard: by default
+    /// <c>COMPUTERNAME</c>. Set by tests.</summary>
+    public string? ComputerName { get; init; }
 
     /// <summary>The top of the working tree (the folder holding .git), which is <see cref="Repo"/>. Throws
     /// <see cref="InvalidOperationException"/> if it isn't one (see <see cref="Skipped"/>), or git can't say.</summary>
@@ -276,6 +283,14 @@ public sealed class Committer
                 log("git: nothing to commit");
                 return CommitResult.Nothing;
             }
+            // The rollback guard: a sync client's stale copy of the index, the refs or the files (SyncRollback) refuses
+            // the commit before anything is staged, so the files stay saved and nothing older is committed over them.
+            var rollback = SyncRollback.Check(Top, ComputerName, weak: false, program: program, timeout: timeout);
+            if (rollback.Blocks)
+                return Fail($"not committing: {rollback.Summary}. Nothing committed: a commit now could undo recent work; the files are saved. "
+                    + "Repair it first (`right-hand repair-git`, where the kit is installed: a preview); never `git push --force`.");
+            if (rollback.Error is { } checkError)
+                Once($"{Repo}\0rollback", $"git: the rollback check couldn't run ({checkError}); committing without it");
             var pathspecs = string.Join('\0', changed);
             var added = Locked(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], pathspecs);
             if (added.ExitCode != 0)
