@@ -14,6 +14,15 @@ public sealed class SyncRollbackTests : IDisposable
 
     private string GitFile(string relative) => Path.Combine(repo.Path, ".git", relative.Replace('/', '\\'));
 
+    /// <summary>The working files' times moved on, as files written after the index was copied have: otherwise, on a
+    /// fast machine, a file rewritten within the second at the same size matches the stale index's stat data, and git
+    /// trusts it unread.</summary>
+    private void Touch(params string[] files)
+    {
+        foreach (var file in files)
+            File.SetLastWriteTimeUtc(repo.File(file), DateTime.UtcNow.AddSeconds(10));
+    }
+
     private void Commits(int count, params string[] files)
     {
         for (var i = 0; i < count; i++)
@@ -168,6 +177,7 @@ public sealed class SyncRollbackTests : IDisposable
         Commits(2, "a.md", "b.md", "c.md");
         repo.Write("d.md", "added after the copy\n");
         repo.Commit("Add d", "d.md");
+        Touch("a.md", "b.md", "c.md");
         File.WriteAllBytes(GitFile("index"), saved);
         var report = Check();
         var signal = Assert.Single(report.Signals);
@@ -201,6 +211,7 @@ public sealed class SyncRollbackTests : IDisposable
         Commits(1, "x.md", "y.md", "z.md");
         var saved = File.ReadAllBytes(GitFile("index"));
         Commits(1, "x.md", "y.md");
+        Touch("x.md", "y.md");
         File.WriteAllBytes(GitFile("index"), saved);
         var signal = Assert.Single(Check().Signals, s => s.Kind == SyncRollback.StaleIndex);
         Assert.False(signal.Strong);
